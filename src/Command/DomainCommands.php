@@ -359,7 +359,8 @@ final class DomainCommands
     /**
      * Renews a domain. curExpDate is the current expiry day the registry holds
      * (DomainInfo::$date->exDate): the registry refuses a renew whose curExpDate is not that day
-     * (EPP 2306), which also stops a retried renew from charging twice.
+     * (EPP 2004 "Parameter value range error" on the .IN Registry, measured on OT&E), which also
+     * stops a retried renew from charging twice.
      *
      * @param string $curExpDate YYYY-MM-DD (an ISO 8601 date-time is accepted; its UTC day is used)
      * @param array{fee?: array{amount: string, currency?: string}} $options

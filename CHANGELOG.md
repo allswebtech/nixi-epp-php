@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes to `allsweb/nixi-epp` are written down here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+The first release, 1.0.0.
+
+### Added
+
+- `NixiEppClient`: one EPP session over TLS 1.2+ with your client certificate, for the .IN Registry
+  production and OT&E environments, with the registry's TRS 2026 server roots bundled (valid to
+  4 March 2031). `connect()`, `close()`, `withSession()`, `hello()`, `health()` and `changePassword()`.
+- Offline credential checks before every connection, and `NixiEppClient::checkCredentials()`: expired or
+  not-yet-valid certificates, a key that does not match, a chain before the leaf, a CSR given as the
+  certificate, encrypted keys, CA files; warnings under 30 days left, for RSA keys under 4096 bits and
+  for a certificate whose common name is not the client ID.
+- Domain commands: check (five names per command, optional fee-0.7 prices), info (every contact of each
+  role, the Unicode name `uname` and the IDN table), create (DNSSEC, fee, idn-1.0 table), renew with
+  `curExpDate`, update, delete, restore and the restore report (rgp-1.0), transfer request, query,
+  approve, reject and cancel.
+- Domain helpers: `setNameservers()`, `setLock()`, `setContacts()` (the exact set per role),
+  `getAuthCode()`, `resetAuthCode()`.
+- Session safety: a strict `clTRID` check on every answer (an answer without ours is never given ours);
+  2500–2502 end the session; a session the registry closed while idle is noticed before a command is
+  written into it; `withSession()` cannot be nested; a command sent from inside a command is refused.
+- `changePassword()` returns the login result, refuses the current password, and says when the outcome
+  is unknown.
+- Contact commands: check, info, create (generated id and auth code when not given), update, delete.
+- Host commands: check, info, create, update, delete, and the helpers `ensure()` (a host made by a
+  parallel worker of yours between check and create counts as existing) and `setAddresses()`.
+- Poll: `request()` (with the transfer a message is about) and `ack()`.
+- `NixiEppException` with `kind`, `retryable`, `eppCode`, `clTRID`, `svTRID` and `reasons`.
+- Validation before sending: domain and host names (with IDN conversion through ext-intl), contact ids,
+  phones, ASCII-only postal addresses, auth codes, calendar dates, periods, DS records, fees.
+- Masking of passwords and auth codes in logs, errors and debug output, in every XML-escaped form.
+- Certificates and keys as a path, a PEM string or a one-line base64-encoded PEM; a value that is none of
+  these is refused by its name and length only.
+- `NixiEppClient::generateAuthCode()` and `generateContactId()`, from a secure random source.
+- A fake .IN registry over real mutual TLS that answers like the registry's OT&E, for the offline test
+  suite, and `tests/bench.php`.
+- The opt-in OT&E live suite, `php tests/ote/run.php`: scenarios S01–S16 against your own OT&E accounts,
+  with `report.json` and a masked transcript; it refuses production.
+
+[Unreleased]: https://github.com/allswebtech/nixi-epp-php/commits/main

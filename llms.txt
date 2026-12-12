@@ -1,0 +1,63 @@
+# allsweb/nixi-epp: NIXI EPP client for PHP
+
+> An unofficial, MIT-licensed PHP library (Composer package `allsweb/nixi-epp`, namespace `AllsWeb\NixiEpp`) that lets accredited registrars talk EPP (RFC 5730–5734) to the .IN Registry (NIXI, the National Internet Exchange of India), the registry for .in domains, whose EPP platform is operated by Tucows Registry Services (TRS, tucowsregistry). Not affiliated with or endorsed by NIXI, the .IN Registry or Tucows.
+
+It is also searched for as: .IN Registry EPP client, inregistry EPP, IN Registry EPP, NIXI registry EPP, Tucows Registry EPP client for .in.
+
+Key facts:
+
+- Install: `composer require allsweb/nixi-epp`. PHP 8.1+, only ext-openssl, ext-dom and ext-libxml; ext-intl optional (Unicode IDN names). No other dependencies.
+- Hosts: production `epp.nixiregistry.in:700`, OT&E `epp.ote.nixiregistry.in:700`. Mutual TLS with a client certificate issued in the registry console (EPP Certificates > New, upload a CSR of an RSA 4096 key). The server IP must be whitelisted. The bundled server roots are "TRS Production Server Root CA 2026" and "TRS OT&E Server Root CA 2026" (valid to 4 March 2031).
+- The registry does not offer loginSec (RFC 8807): EPP passwords are 6 to 16 characters.
+- At most 10 concurrent sessions per registrar; idle sessions end after 30 seconds (send hello()); isConnected() notices a session the registry closed, and nothing is sent on it.
+- Renew with a stale curExpDate is refused with EPP 2004 (measured on OT&E), so a retried renew never charges twice. After a lost create answer, retry; a 2302 on a domain whose info says sponsored means the first create worked.
+- OT&E live suite (opt-in, never production): `php tests/ote/run.php` with NIXI_OTE_* environment variables; writes report.json and a masked transcript.
+- Extensions used: secDNS-1.1, rgp-1.0, fee-0.7, idn-1.0.
+
+Key API:
+
+```php
+use AllsWeb\NixiEpp\NixiEppClient;
+use AllsWeb\NixiEpp\NixiEppException;
+
+$client = new NixiEppClient([
+    'environment' => 'ote',              // or 'production'
+    'clientId' => 'example_in',
+    'password' => getenv('NIXI_EPP_PASSWORD'),
+    'certificate' => '/etc/nixi-epp/client.crt',   // path or PEM string
+    'privateKey' => '/etc/nixi-epp/client.key',
+    // passphrase, caFile, timeouts ['connect' => 10, 'read' => 30] (seconds), logger, clTRIDPrefix, contactIdPrefix
+]);
+$client->connect();                      // Greeting {serverId, serverDate, objURIs, extURIs}
+$client->domain->check(['example.in']);  // ->domains[] {name, available, reason, fee?}
+$client->domain->info('example.in');     // ->statuses, ->contacts (role => list of ids), ->nameservers, ->exDate, ->date->exDate, ->sponsored, ->authInfo, ->uname
+$client->domain->create(['name' => 'example.in', 'years' => 1, 'registrant' => 'ID', 'contacts' => ['admin' => 'ID', 'tech' => 'ID', 'billing' => 'ID'], 'nameservers' => ['ns1.example.net']]);
+$client->domain->renew('example.in', $info->date->exDate, 1);
+$client->domain->update('example.in', ['add' => [...], 'rem' => [...], 'chg' => [...]]);
+$client->domain->delete('example.in'); $client->domain->restore('example.in'); $client->domain->restoreReport('example.in', [...]);
+$client->domain->transferRequest('example.in', ['authInfo' => '...']); // transferQuery, transferApprove, transferReject, transferCancel
+$client->domain->setNameservers('example.in', ['ns1.example.net', 'ns2.example.net']); // setLock, setContacts, getAuthCode, resetAuthCode
+$client->contact->create([...]); // check, info, update, delete
+$client->host->create('ns1.example.in', ['203.0.113.10']); // check, info, update, delete, ensure, setAddresses
+$client->poll->request(); $client->poll->ack($id);
+$client->hello(); $client->health(); $client->changePassword('...'); $client->close();
+$client->withSession(fn (NixiEppClient $c) => $c->domain->check(['example.in']));
+NixiEppClient::checkCredentials([...]);  // offline report: subject, notAfter, daysLeft, keyBits, warnings, problems
+NixiEppClient::generateAuthCode(); NixiEppClient::generateContactId('PREFIX');
+```
+
+Errors: every failure is a `NixiEppException` with `kind` (config, client_cert, server_cert, connect, timeout, transport, protocol, auth, command, validation), `retryable`, `eppCode`, `clTRID`, `svTRID`. Messages never contain passwords, auth codes or key material.
+
+## Docs
+
+- [README: install, step by step from zero, every command, errors, troubleshooting, FAQ](https://github.com/allswebtech/nixi-epp-php#readme)
+- [Changelog](https://github.com/allswebtech/nixi-epp-php/blob/main/CHANGELOG.md)
+- [Contributing](https://github.com/allswebtech/nixi-epp-php/blob/main/CONTRIBUTING.md)
+- [Security policy](https://github.com/allswebtech/nixi-epp-php/blob/main/SECURITY.md)
+- [Examples](https://github.com/allswebtech/nixi-epp-php/tree/main/examples)
+
+## Related
+
+- [nixi-epp for Node.js](https://github.com/allswebtech/nixi-epp-node): the same API in TypeScript (npm `nixi-epp`).
+- [.IN Registry registrar module for WHMCS](https://github.com/allswebtech/inregistry-registrars-whmcs-module)
+- [RFC 5730: Extensible Provisioning Protocol](https://www.rfc-editor.org/rfc/rfc5730)
