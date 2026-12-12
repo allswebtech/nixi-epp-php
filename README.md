@@ -603,8 +603,8 @@ numbers show the library's own cost, not the network's):
 
 | | PHP 8.6 (macOS, OpenSSL 4.1) | PHP 8.1 (Docker, OpenSSL 3.5) |
 |---|---|---|
-| load the library and build a client, fresh process | 2.2 ms median, 2.3 ms p95 | 3.2 ms median, 3.9 ms p95 |
-| 1,000 domain checks in one session | 0.16 ms median, 0.22 ms p95 per command | 0.08 ms median, 0.10 ms p95 per command |
+| load the library and build a client, fresh process | 2.3 ms median, 2.4 ms p95 | 3.1 ms median, 3.6 ms p95 |
+| 1,000 domain checks in one session | 0.16 ms median, 0.23 ms p95 per command | 0.08 ms median, 0.10 ms p95 per command |
 | logins for those 1,000 commands | 1 | 1 |
 | peak memory | 4 MB | 4 MB |
 
