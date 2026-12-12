@@ -22,7 +22,7 @@ function registry(): Registry
 
 test('tls: the context always verifies the server, with SNI, TLS 1.2+ and the client certificate', function () {
     $o = Options::from(['environment' => 'production', 'clientId' => 'example_in', 'password' => 'Secret-Pass1', 'certificate' => 'c.pem', 'privateKey' => 'k.pem']);
-    $ssl = Session::sslOptions($o, '/ca.pem', '/c.pem', '/k.pem');
+    $ssl = Session::sslOptions($o, '/ca.pem', '/c.pem', '/k.pem', '/empty-ca-dir');
     eq(true, $ssl['verify_peer']);
     eq(true, $ssl['verify_peer_name']);
     eq(false, $ssl['allow_self_signed']);
@@ -32,6 +32,7 @@ test('tls: the context always verifies the server, with SNI, TLS 1.2+ and the cl
     // Bit 1 of every *_CLIENT constant only says "client"; the version bits must not include 1.0 or 1.1.
     eq(0, $ssl['crypto_method'] & ((STREAM_CRYPTO_METHOD_TLSv1_0_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_1_CLIENT) & ~1), 'no TLS 1.0 / 1.1');
     eq('/ca.pem', $ssl['cafile']);
+    eq('/empty-ca-dir', $ssl['capath'], 'capath is set, so php.ini openssl.capath adds no trust');
     eq('/c.pem', $ssl['local_cert']);
     eq('/k.pem', $ssl['local_pk']);
     ok(!array_key_exists('passphrase', $ssl));

@@ -9,7 +9,7 @@ declare(strict_types=1);
  * at once; the process exits when its parent closes stdin.
  *
  *   php fake-registry-server.php --cert F --key F --ca F --state DIR --clid ID --pw PW
- *       [--clid2 ID --pw2 PW] [--ext a,b] [--tls12] [--idle SECONDS]
+ *       [--clid2 ID --pw2 PW] [--ext a,b] [--tls12] [--idle SECONDS] [--seed readme]
  *
  * Prints "PORT <n>" once listening. Steering: <state>/control.json holds a list of directives,
  * each consumed by the next command it applies to ("on": command name, optional):
@@ -20,6 +20,7 @@ declare(strict_types=1);
  *   bad_length          announce a length of 2               garbage            answer "not xml"
  *   doctype             answer with a DOCTYPE and an ENTITY  close              close without answering
  *   partial             send half a frame, then wait         echo_secret        answer 2005 quoting the pw it got
+ *   mojibake            answer normally, with an IDN domain:name echoed as its U-label read as Latin-1
  * Every frame received is appended to <state>/log.jsonl as {"command": ..., "xml": ...}.
  */
 
@@ -27,7 +28,7 @@ require __DIR__ . '/FakeRegistry.php';
 
 use AllsWeb\NixiEpp\Tests\Support\FakeRegistry;
 
-$o = getopt('', ['cert:', 'key:', 'ca:', 'state:', 'clid:', 'pw:', 'clid2::', 'pw2::', 'ext::', 'tls12', 'idle::']);
+$o = getopt('', ['cert:', 'key:', 'ca:', 'state:', 'clid:', 'pw:', 'clid2::', 'pw2::', 'ext::', 'tls12', 'idle::', 'seed::']);
 foreach (['cert', 'key', 'ca', 'state', 'clid', 'pw'] as $k) {
     if (!is_string($o[$k] ?? null) || $o[$k] === '') {
         fwrite(STDERR, "missing --$k\n");
@@ -42,7 +43,7 @@ if (is_string($o['clid2'] ?? null) && is_string($o['pw2'] ?? null)) {
     $accounts[$o['clid2']] = $o['pw2'];
 }
 $idle = isset($o['idle']) && is_string($o['idle']) ? (float) $o['idle'] : 0.0;
-$registry = new FakeRegistry($accounts, $o['state'], $ext);
+$registry = new FakeRegistry($accounts, $o['state'], $ext, isset($o['seed']) && is_string($o['seed']) ? $o['seed'] : '');
 
 $ctx = stream_context_create(['ssl' => [
     'local_cert' => $o['cert'],
@@ -206,6 +207,12 @@ function answer($conn, string $xml, array &$session, FakeRegistry $registry, str
     }
     try {
         $out = $registry->handle($doc, $session, $clTRID);
+        if ($do === 'mojibake') {
+            $out['xml'] = (string) preg_replace_callback('#<domain:name>(xn--[^<]*)</domain:name>#', static function (array $m) use ($registry): string {
+                $u = (string) ($registry->domains[$m[1]]['uname'] ?? $m[1]);
+                return '<domain:name>' . FakeRegistry::esc(FakeRegistry::mojibake($u)) . '</domain:name>';
+            }, $out['xml']);
+        }
     } catch (Throwable $e) {
         $out = ['xml' => FakeRegistry::response(2400, $clTRID, '', '', '', 'fake registry: ' . $e->getMessage()), 'close' => false];
     }

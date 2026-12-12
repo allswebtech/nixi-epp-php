@@ -123,7 +123,7 @@ final class DomainCommands
      *        authInfo: the auth code, to see a domain another registrar sponsors;
      *        hosts: all (default), del, sub or none
      */
-    public function info(string $name, array $options = []): DomainInfo
+    public function info(string $name, #[\SensitiveParameter] array $options = []): DomainInfo
     {
         $name = Validate::domainName($name);
         Validate::keys($options, ['authInfo', 'hosts'], 'options');
@@ -173,7 +173,7 @@ final class DomainCommands
         }
         $clID = Xml::text($d, self::NS, 'clID');
         $pw = Xml::text(Xml::child($d, self::NS, 'authInfo'), self::NS, 'pw');
-        $infoName = strtolower(Xml::text($d, self::NS, 'name') ?? $name);
+        $infoName = Parse::echoedName(Xml::text($d, self::NS, 'name'), $name);
         $idnData = $res->ext(Xml::NS_IDN, 'data');
         $table = Xml::text($idnData, Xml::NS_IDN, 'table');
         return new DomainInfo(
@@ -301,7 +301,7 @@ final class DomainCommands
      *        years defaults to 1; authInfo is generated when not given and returned in the result: store it;
      *        idnTable: for an internationalised name, the registry's IDN table (idn-1.0), sent with its Unicode form
      */
-    public function create(array $input): DomainCreateResult
+    public function create(#[\SensitiveParameter] array $input): DomainCreateResult
     {
         Validate::keys($input, ['name', 'years', 'registrant', 'contacts', 'nameservers', 'authInfo', 'dsData', 'fee', 'idnTable'], 'input');
         $name = Validate::domainName($input['name'] ?? null, 'name');
@@ -342,11 +342,15 @@ final class DomainCommands
             . '<domain:authInfo>' . Xml::el('domain:pw', $authInfo) . '</domain:authInfo></domain:create></create>';
         $ext = ($ds !== [] ? '<secDNS:create xmlns:secDNS="' . Xml::NS_SECDNS . '">' . self::dsXml($ds) . '</secDNS:create>' : '')
             . $idn . self::feeXml('create', $fee);
-        $res = $this->session->run('domain:create', $inner, $ext, [$authInfo]);
+        try {
+            $res = $this->session->run('domain:create', $inner, $ext, [$authInfo]);
+        } catch (NixiEppException $e) {
+            throw self::idnHint($e, $name);
+        }
         $d = $res->data(self::NS, 'creData');
         $crDate = Dates::iso(Xml::text($d, self::NS, 'crDate'));
         $exDate = Dates::iso(Xml::text($d, self::NS, 'exDate'));
-        $created = strtolower(Xml::text($d, self::NS, 'name') ?? $name);
+        $created = Parse::echoedName(Xml::text($d, self::NS, 'name'), $name);
         return new DomainCreateResult(
             $res->result(),
             $created,
@@ -380,7 +384,7 @@ final class DomainCommands
         $res = $this->session->run('domain:renew', $inner, self::feeXml('renew', $fee));
         $d = $res->data(self::NS, 'renData');
         $exDate = Dates::iso(Xml::text($d, self::NS, 'exDate'));
-        $renewed = strtolower(Xml::text($d, self::NS, 'name') ?? $name);
+        $renewed = Parse::echoedName(Xml::text($d, self::NS, 'name'), $name);
         return new DomainRenewResult($res->result(), $renewed, Validate::unicode($renewed), $exDate, Parse::dates(['exDate' => $exDate]), Parse::feeCharged($res, 'renData'));
     }
 
@@ -392,7 +396,7 @@ final class DomainCommands
      *        statuses (client* only), dsData (list; rem also takes 'all');
      *        chg: registrant (contact id), authInfo (new auth code)
      */
-    public function update(string $name, array $changes): DomainActionResult
+    public function update(string $name, #[\SensitiveParameter] array $changes): DomainActionResult
     {
         $name = Validate::domainName($name);
         Validate::keys($changes, ['add', 'rem', 'chg'], 'changes');
@@ -475,7 +479,7 @@ final class DomainCommands
      * @param array{authInfo: string, years?: int, fee?: array{amount: string, currency?: string}} $options
      *        authInfo: the domain's auth code from its owner; years: added on transfer, when the registry allows it
      */
-    public function transferRequest(string $name, array $options): TransferResult
+    public function transferRequest(string $name, #[\SensitiveParameter] array $options): TransferResult
     {
         $name = Validate::domainName($name);
         Validate::keys($options, ['authInfo', 'years', 'fee'], 'options');
@@ -490,7 +494,7 @@ final class DomainCommands
      *
      * @param array{authInfo?: string} $options authInfo: needed when you are not a party to the transfer
      */
-    public function transferQuery(string $name, array $options = []): TransferResult
+    public function transferQuery(string $name, #[\SensitiveParameter] array $options = []): TransferResult
     {
         $name = Validate::domainName($name);
         Validate::keys($options, ['authInfo'], 'options');
@@ -588,7 +592,7 @@ final class DomainCommands
             if (is_array($ns)) {
                 Validate::keys($ns, ['name', 'addrs'], "nameservers[$i]");
                 $host = Validate::hostName($ns['name'] ?? null, "nameservers[$i].name");
-                $addrs[$host] = Validate::hostAddresses($ns['addrs'] ?? [], "nameservers[$i].addrs");
+                $addrs[$host] = Validate::hostAddresses($ns['addrs'] ?? [], "nameservers[$i].addrs", $this->session->documentationAddressesAllowed());
             } else {
                 $host = Validate::hostName($ns, "nameservers[$i]");
             }
@@ -598,9 +602,19 @@ final class DomainCommands
         if (count($wanted) > 13) {
             throw NixiEppException::validation('nameservers takes at most 13 names');
         }
-        $info = $this->info($name, ['hosts' => 'none']);
-        $added = array_values(array_diff($wanted, $info->nameservers));
-        $removed = array_values(array_diff($info->nameservers, $wanted));
+        // hosts="del": the name servers. With "none" the registry leaves them out (RFC 5731), and
+        // every wanted name would look new (OT&E: 2302 "#31016 - domain - host association already exists").
+        $info = $this->info($name, ['hosts' => 'del']);
+        $have = [];
+        foreach ($info->nameservers as $h) {
+            $have[self::hostKey($h)] = $h;
+        }
+        $want = [];
+        foreach ($wanted as $h) {
+            $want[self::hostKey($h)] = $h;
+        }
+        $added = array_values(array_diff_key($want, $have));
+        $removed = array_values(array_diff_key($have, $want));
         if ($added === [] && $removed === []) {
             return new SetNameserversResult($info, $name, Validate::unicode($name), [], [], []);
         }
@@ -613,6 +627,32 @@ final class DomainCommands
             $changes['rem'] = ['nameservers' => $removed];
         }
         return new SetNameserversResult($this->update($name, $changes), $name, Validate::unicode($name), $added, $removed, $created);
+    }
+
+    /** Where the README says which IDN zones and tables the registry accepts (measured on OT&E). */
+    public const IDN_FAQ = 'https://github.com/allswebtech/nixi-epp-php#can-i-register-internationalised-idn-names';
+
+    /**
+     * A registry refusal of an internationalised name, with a pointer to the FAQ that lists what
+     * OT&E accepted. Nothing is refused locally: the registry may offer a table not measured yet.
+     */
+    private static function idnHint(NixiEppException $e, string $name): NixiEppException
+    {
+        $aboutIdn = static fn (string $r): bool => stripos($r, 'idn') !== false;
+        if ($e->kind !== NixiEppException::COMMAND || !str_contains($name, 'xn--') || array_filter($e->reasons, $aboutIdn) === []) {
+            return $e;
+        }
+        return new NixiEppException($e->kind, $e->getMessage() . '. Which zones and IDN tables the registry accepts: ' . self::IDN_FAQ, $e->retryable, $e->eppCode, $e->clTRID, $e->svTRID, $e->reasons, $e);
+    }
+
+    /** One form per host name for comparing: lower case, no trailing dot, internationalised as A-label. */
+    private static function hostKey(string $host): string
+    {
+        try {
+            return Validate::hostName($host);
+        } catch (NixiEppException) {
+            return strtolower(rtrim(trim($host), '.'));
+        }
     }
 
     /** Locks (true) or unlocks (false) the domain against transfers with clientTransferProhibited. */
@@ -716,11 +756,17 @@ final class DomainCommands
     }
 
     /** Sets a new auth code (a secure random one from generateAuthCode() when none is given) and returns it. */
-    public function resetAuthCode(string $name, ?string $authInfo = null): AuthCodeResetResult
+    public function resetAuthCode(string $name, #[\SensitiveParameter] ?string $authInfo = null): AuthCodeResetResult
     {
         $name = Validate::domainName($name);
         $code = $authInfo === null ? NixiEppClient::generateAuthCode() : Validate::authCode($authInfo);
         $r = $this->update($name, ['chg' => ['authInfo' => $code]]);
         return new AuthCodeResetResult($r, $name, $code);
+    }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return ['session' => $this->session, 'hosts' => $this->hosts];
     }
 }

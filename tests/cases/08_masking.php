@@ -50,10 +50,10 @@ test('masking: the logger gets masked XML and timings, never the password or an 
         $events[] = $e;
     }]);
     $c->connect();
-    $created = $c->domain->create(['name' => 'mask-' . bin2hex(random_bytes(3)) . '.in', 'registrant' => 'OTHER_1', 'contacts' => [], 'authInfo' => 'Domain-Auth-9']);
+    $created = $c->domain->create(['name' => 'mask-' . bin2hex(random_bytes(3)) . '-example.in', 'registrant' => 'OTHER_1', 'contacts' => [], 'authInfo' => 'Domain-Auth-9']);
     $info = $c->domain->info($created->name);
     eq('Domain-Auth-9', $info->authInfo, 'the caller still gets the auth code');
-    $c->domain->info('foreign.in', ['authInfo' => 'Foreign-Auth1']);
+    $c->domain->info('foreign-example.in', ['authInfo' => 'Foreign-Auth1']);
     $c->close();
     $all = json_encode($events);
     ok(is_string($all));
@@ -80,7 +80,7 @@ test('masking: an auth code or password the registry echoes never reaches the er
     $c->connect();
     $reg->steer([['on' => 'domain:transfer', 'do' => 'echo_secret']]);
     $code = 'Echo&<Code>"1';
-    $e = throwsKind(fn () => $c->domain->transferRequest('foreign.in', ['authInfo' => $code]), NixiEppException::COMMAND, 'EPP 2005');
+    $e = throwsKind(fn () => $c->domain->transferRequest('foreign-example.in', ['authInfo' => $code]), NixiEppException::COMMAND, 'EPP 2005');
     $text = $e->getMessage() . ' ' . implode(' ', $e->reasons);
     notContains($code, $text);
     notContains(htmlspecialchars($code, ENT_QUOTES | ENT_XML1), $text);

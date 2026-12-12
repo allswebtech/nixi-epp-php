@@ -83,18 +83,26 @@ test('ote suite: refuses the production host, a host without an "ote" label, and
 test('ote suite: every scenario passes against the fake registry, with a report and a masked transcript', function () {
     $reg = new Registry(['idle' => 1.5]);
     $out = Files::tempDir('ote-run');
-    // Public addresses that nothing connects to (a root server operator's block): the registry refuses documentation addresses.
-    $r = oteRun(oteEnv($reg, $out) + ['NIXI_OTE_ALLOW_PASSWORD_CHANGE' => '1', 'NIXI_OTE_IDLE_SECONDS' => '8', 'NIXI_OTE_GLUE_IPV4' => '198.41.0.4', 'NIXI_OTE_GLUE_IPV6' => '2001:503:ba3e::2:30']);
+    // Made-up public addresses that nothing connects to: the registry refuses documentation addresses as glue.
+    $r = oteRun(oteEnv($reg, $out) + ['NIXI_OTE_ALLOW_PASSWORD_CHANGE' => '1', 'NIXI_OTE_IDLE_SECONDS' => '8', 'NIXI_OTE_GLUE_IPV4' => '203.0.113.4', 'NIXI_OTE_GLUE_IPV6' => '2001:db8::2:30']);
     eq(0, $r['exit'], "exit code; output:\n" . $r['out'] . $r['err']);
     $report = json_decode((string) file_get_contents("$out/report.json"), true);
     ok(is_array($report), 'report.json is JSON');
     eq(0, $report['summary']['failed'], 'failed steps');
     $ids = array_column($report['steps'], 'id');
-    foreach (['S01.1', 'S02.6', 'S03.2', 'S04.4', 'S04.8', 'S04.9', 'S04.10', 'S05.4', 'S05.6', 'S06.11', 'S07.4', 'S08.12', 'S08.17', 'S09.A', 'S09.B', 'S10.8', 'S10.16', 'S11.4', 'S12.4', 'S13.1', 'S13.4', 'S14.4', 'S15.4', 'S16.1', 'clean.A', 'clean.B'] as $id) {
+    foreach (['S01.1', 'S02.6', 'S03.2', 'S04.4', 'S04.8', 'S04.9', 'S04.10', 'S05.4', 'S05.6', 'S06.11', 'S07.4', 'S08.12', 'S08.17', 'S09.A', 'S09.B', 'S10.8', 'S10.16', 'S11.4', 'S12.4', 'S13.1', 'S13.3', 'S13.4', 'S13.5', 'S14.4', 'S15.4', 'S16.1', 'clean.A', 'clean.B'] as $id) {
         ok(in_array($id, $ids, true), "step $id ran");
     }
     $byId = array_column($report['steps'], null, 'id');
     eq(2004, $byId['S13.1']['code'], 'an IDN table under .in is refused, as on OT&E');
+    eq(1000, $byId['S13.3']['code'] ?? null, 'a label of Devanagari letters is accepted under .भारत');
+    ok(isset($byId['S13.4']), 'S13.4: a Unicode label under .in without the idn extension is recorded');
+    foreach ($report['created']['A']['domains'] as $d) {
+        if (str_starts_with($d, 'xn--')) {
+            $label = explode('.', AllsWeb\NixiEpp\Internal\Validate::unicode($d))[0];
+            ok((bool) preg_match('/^[\x{0905}-\x{0939}\x{093E}-\x{094D}]+$/u', $label), "IDN label of Devanagari letters and signs only: $label");
+        }
+    }
     // As on OT&E: a renewed or restored domain stays in pendingDelete, so its contacts cannot go yet.
     ok($report['leftovers'] !== [], 'leftovers are listed');
     foreach ($report['leftovers'] as $l) {

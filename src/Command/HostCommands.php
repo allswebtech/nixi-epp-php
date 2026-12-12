@@ -90,7 +90,7 @@ final class HostCommands
     public function create(string $name, array $addrs = []): HostCreateResult
     {
         $name = Validate::hostName($name);
-        $ips = Validate::hostAddresses($addrs, 'addrs');
+        $ips = Validate::hostAddresses($addrs, 'addrs', $this->session->documentationAddressesAllowed());
         self::needGlue($name, $ips);
         $res = $this->session->run('host:create', '<create>' . self::open('create') . Xml::el('host:name', $name) . self::addrs($ips) . '</host:create></create>');
         $d = $res->data(self::NS, 'creData');
@@ -116,7 +116,7 @@ final class HostCommands
             }
             Validate::keys($c, ['addrs', 'statuses'], "changes.$op");
             // An address that is added must be public; one that is removed may be anything.
-            $part = self::addrs(isset($c['addrs']) ? ($op === 'add' ? Validate::hostAddresses($c['addrs'], "changes.$op.addrs") : Validate::ips($c['addrs'], "changes.$op.addrs")) : []);
+            $part = self::addrs(isset($c['addrs']) ? ($op === 'add' ? Validate::hostAddresses($c['addrs'], "changes.$op.addrs", $this->session->documentationAddressesAllowed()) : Validate::ips($c['addrs'], "changes.$op.addrs")) : []);
             foreach (isset($c['statuses']) ? Validate::statuses($c['statuses'], "changes.$op.statuses", self::CLIENT_STATUSES) : [] as $s) {
                 $part .= '<host:status s="' . Xml::esc($s) . '"/>';
             }
@@ -223,7 +223,7 @@ final class HostCommands
     public function setAddresses(string $name, array $addrs): SetAddressesResult
     {
         $name = Validate::hostName($name);
-        $wanted = Validate::hostAddresses($addrs, 'addrs');
+        $wanted = Validate::hostAddresses($addrs, 'addrs', $this->session->documentationAddressesAllowed());
         self::needGlue($name, $wanted);
         $info = $this->info($name);
         $added = array_values(array_diff($wanted, $info->addrs));
@@ -239,5 +239,11 @@ final class HostCommands
             $changes['rem'] = ['addrs' => $removed];
         }
         return new SetAddressesResult($this->update($name, $changes), $name, $added, $removed);
+    }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return ['session' => $this->session];
     }
 }

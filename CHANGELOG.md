@@ -21,8 +21,13 @@ The first release, 1.0.0.
   role in `contacts`, every one in `contactList`, the Unicode name `uname` and the IDN table), create (DNSSEC, fee, idn-1.0 table), renew with
   `curExpDate`, update, delete, restore and the restore report (rgp-1.0), transfer request, query,
   approve, reject and cancel.
-- Domain helpers: `setNameservers()`, `setLock()`, `setContacts()` (the exact set per role),
-  `getAuthCode()`, `resetAuthCode()`.
+- Domain helpers: `setNameservers()` (reads the current name servers with hosts="del" and sends only
+  the real additions and removals, compared without case, trailing dot or IDN form), `setLock()`,
+  `setContacts()` (the exact set per role), `getAuthCode()`, `resetAuthCode()`.
+- Registry reasons are read from `<result><value><msg>` (the .IN Registry's form) and from
+  `<extValue><reason>`. Names in results are the ones sent, never an echoed U-label (the registry
+  echoes them garbled). A registry refusal of an internationalised name links to the README's IDN
+  answer, which lists what OT&E accepted (`.भारत` with the table `hi`; not `.in`).
 - Session safety: a strict `clTRID` check on every answer (an answer without ours is never given ours);
   2500–2502 end the session; a session the registry closed while idle is noticed before a command is
   written into it; `withSession()` cannot be nested; a command sent from inside a command is refused.
@@ -38,6 +43,12 @@ The first release, 1.0.0.
   records, fees; name server addresses must be public unicast (no documentation, private, loopback,
   link-local, multicast or other special-use address), and a host inside .in needs glue.
 - Masking of passwords and auth codes in logs, errors and debug output, in every XML-escaped form.
+  Secrets are held in objects that show only `***` (print_r, var_dump, var_export), and exceptions
+  carry no call arguments in their traces, also on PHP 8.1.
+- Only the configured CA is trusted: an empty `capath` keeps php.ini's `openssl.capath` out.
+- Answers with an unbound namespace prefix are refused. A U-label must keep the LDH hyphen rules.
+- Key or certificate material without its PEM header is named as such, and never echoed.
+- `allowDocumentationAddresses`: a test-only option (with a host override) for documentation glue.
 - Certificates and keys as a path, a PEM string or a one-line base64-encoded PEM; a value that is none of
   these is refused by its name and length only.
 - `NixiEppClient::generateAuthCode()` and `generateContactId()`, from a secure random source.

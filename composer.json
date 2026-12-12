@@ -37,8 +37,12 @@
     "require": {
         "php": "^8.1",
         "ext-dom": "*",
+        "ext-filter": "*",
         "ext-libxml": "*",
         "ext-openssl": "*"
+    },
+    "suggest": {
+        "ext-intl": "To pass internationalised domain names in Unicode (भारत); without it, pass their xn-- form"
     },
     "require-dev": {
         "phpstan/phpstan": "^2.1"

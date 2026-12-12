@@ -23,8 +23,8 @@ test('session: every command carries a unique clTRID with the prefix', function 
     $reg->clearLog();
     $c = $reg->client(['clTRIDPrefix' => 'ACME']);
     $c->connect();
-    $r = $c->domain->check(['a-one.in']);
-    $c->domain->check(['a-two.in']);
+    $r = $c->domain->check(['a-one-example.in']);
+    $c->domain->check(['a-two-example.in']);
     $c->close();
     $ids = sentClTRIDs($reg);
     eq(4, count($ids));
@@ -42,11 +42,11 @@ test('session: an answer with another clTRID is refused, the session is out of s
     $c->connect();
     $reg->clearLog();
     $reg->steer([['on' => 'domain:create', 'do' => 'wrong_cltrid']]);
-    $e = throwsKind(fn () => $c->domain->create(['name' => 'desync.in', 'registrant' => 'OTHER_1', 'contacts' => []]), NixiEppException::PROTOCOL, 'out of step');
+    $e = throwsKind(fn () => $c->domain->create(['name' => 'desync-example.in', 'registrant' => 'OTHER_1', 'contacts' => []]), NixiEppException::PROTOCOL, 'out of step');
     eq(true, $e->retryable);
     contains('SOMEONE-ELSE-1', $e->getMessage());
     eq(false, $c->isConnected());
-    throwsKind(fn () => $c->domain->check(['x-after.in']), NixiEppException::PROTOCOL, 'not sent: the session is out of step');
+    throwsKind(fn () => $c->domain->check(['x-after-example.in']), NixiEppException::PROTOCOL, 'not sent: the session is out of step');
     $c->close();
     $c->close();
     eq(['domain:create'], $reg->commands(), 'no check and no logout after the desync');
@@ -58,7 +58,7 @@ test('session: 2502 (session limit) ends the session: retryable command error, n
     $c->connect();
     $reg->clearLog();
     $reg->steer([['on' => 'domain:info', 'do' => 'code', 'code' => 2502]]);
-    $e = throwsKind(fn () => $c->domain->info('foreign.in'), NixiEppException::COMMAND, 'EPP 2502');
+    $e = throwsKind(fn () => $c->domain->info('foreign-example.in'), NixiEppException::COMMAND, 'EPP 2502');
     eq(2502, $e->eppCode);
     eq(true, $e->retryable);
     eq(false, $c->isConnected());
@@ -88,7 +88,7 @@ test('session: after an error result the session stays in step; withSession logs
     $reg = registry();
     $reg->clearLog();
     $c = $reg->client();
-    $e = throwsKind(fn () => $c->withSession(fn (NixiEppClient $c) => $c->domain->info('missing-domain.in')), NixiEppException::COMMAND, 'EPP 2303');
+    $e = throwsKind(fn () => $c->withSession(fn (NixiEppClient $c) => $c->domain->info('missing-domain-example.in')), NixiEppException::COMMAND, 'EPP 2303');
     eq(false, $e->retryable);
     eq(['login', 'domain:info', 'logout'], $reg->commands());
 });
@@ -112,7 +112,7 @@ test('session: withSession cannot be nested, and the outer session survives the 
     $c->withSession(function (NixiEppClient $c) {
         throwsKind(fn () => $c->withSession(fn () => null), NixiEppException::CONFIG, 'cannot be nested');
         ok($c->isConnected(), 'the outer session is still open');
-        eq(true, $c->domain->check(['nested-ok.in'])->available('nested-ok.in'));
+        eq(true, $c->domain->check(['nested-ok-example.in'])->available('nested-ok-example.in'));
     });
     eq(['login', 'domain:check', 'logout'], $reg->commands());
 });
@@ -133,7 +133,7 @@ test('session: a logger that sends a command from inside a command is refused, n
     }]);
     $holder->client = $c;
     $c->connect();
-    eq(true, $c->domain->check(['reentry.in'])->available('reentry.in'));
+    eq(true, $c->domain->check(['reentry-example.in'])->available('reentry-example.in'));
     ok(count($holder->errors) === 1 && str_contains($holder->errors[0], 'busy'), 're-entry refused: ' . implode(' | ', $holder->errors));
     ok($c->isConnected());
     $holder->client = null;
@@ -145,7 +145,7 @@ test('session: an answer without clTRID is never given ours', function () {
     $c = $reg->client();
     $c->connect();
     $reg->steer([['on' => 'domain:check', 'do' => 'no_cltrid', 'code' => 1000]]);
-    $e = throwsKind(fn () => $c->domain->check(['stamp.in']), NixiEppException::PROTOCOL, 'no clTRID');
+    $e = throwsKind(fn () => $c->domain->check(['stamp-example.in']), NixiEppException::PROTOCOL, 'no clTRID');
     eq(null, $e->clTRID, 'the answer had none');
 });
 
@@ -153,7 +153,7 @@ test('session: withSession sends no logout after a desync', function () {
     $reg = registry();
     $reg->clearLog();
     $reg->steer([['on' => 'domain:check', 'do' => 'wrong_cltrid']]);
-    throwsKind(fn () => $reg->client()->withSession(fn (NixiEppClient $c) => $c->domain->check(['a-b.in'])), NixiEppException::PROTOCOL);
+    throwsKind(fn () => $reg->client()->withSession(fn (NixiEppClient $c) => $c->domain->check(['a-b-example.in'])), NixiEppException::PROTOCOL);
     eq(['login', 'domain:check'], $reg->commands());
 });
 
@@ -164,7 +164,7 @@ test('session: an answer without clTRID takes the session out of step, error res
         $c->connect();
         $reg->clearLog();
         $reg->steer([['on' => 'domain:check', 'do' => 'no_cltrid', 'code' => $code]]);
-        throwsKind(fn () => $c->domain->check(['a-c.in']), NixiEppException::PROTOCOL, 'no clTRID');
+        throwsKind(fn () => $c->domain->check(['a-c-example.in']), NixiEppException::PROTOCOL, 'no clTRID');
         eq(false, $c->isConnected(), "out of step after a $code without clTRID");
         $c->close();
         eq(['domain:check'], $reg->commands(), 'no logout after it');
@@ -230,7 +230,7 @@ test('session: a certificate whose CN is not the clientId is refused at login (a
 
 test('session: commands before connect() are config errors and send nothing', function () {
     $c = registry()->client();
-    throwsKind(fn () => $c->domain->check(['a-e.in']), NixiEppException::CONFIG, 'call connect() first');
+    throwsKind(fn () => $c->domain->check(['a-e-example.in']), NixiEppException::CONFIG, 'call connect() first');
     throwsKind(fn () => $c->hello(), NixiEppException::CONFIG, 'connect()');
 });
 
@@ -240,9 +240,9 @@ test('session: connect() twice is refused while open; after a dead session it re
     $c->connect();
     throwsKind(fn () => $c->connect(), NixiEppException::CONFIG, 'already connected');
     $reg->steer([['on' => 'domain:check', 'do' => 'close']]);
-    throwsKind(fn () => $c->domain->check(['a-f.in']), NixiEppException::TRANSPORT);
+    throwsKind(fn () => $c->domain->check(['a-f-example.in']), NixiEppException::TRANSPORT);
     $c->connect();
-    eq(true, $c->domain->check(['a-g.in'])->available('a-g.in'));
+    eq(true, $c->domain->check(['a-g-example.in'])->available('a-g-example.in'));
     $c->close();
 });
 
@@ -255,8 +255,8 @@ test('session: login asks only for the extensions the greeting offers and this l
     notContains('launch-1.0', $login);
     notContains('fee-0.7', $login);
     notContains('rgp-1.0', $login);
-    throwsKind(fn () => $c->domain->check(['a-h.in'], ['fee' => ['command' => 'create']]), NixiEppException::VALIDATION, 'did not offer');
-    throwsKind(fn () => $c->domain->restore('a-h.in'), NixiEppException::VALIDATION, 'did not offer');
+    throwsKind(fn () => $c->domain->check(['a-h-example.in'], ['fee' => ['command' => 'create']]), NixiEppException::VALIDATION, 'did not offer');
+    throwsKind(fn () => $c->domain->restore('a-h-example.in'), NixiEppException::VALIDATION, 'did not offer');
     $c->close();
 });
 
@@ -295,7 +295,7 @@ test('session: a logger that throws does not break the session', function () {
         throw new RuntimeException('logger broke');
     }]);
     $c->connect();
-    eq(true, $c->domain->check(['a-i.in'])->available('a-i.in'));
+    eq(true, $c->domain->check(['a-i-example.in'])->available('a-i-example.in'));
     $c->close();
 });
 
@@ -310,9 +310,9 @@ test('session: a session the registry closed while idle shows as closed, and not
     }
     eq(false, $c->isConnected(), 'the closed connection is noticed without sending anything');
     $reg->clearLog();
-    throwsKind(fn () => $c->domain->check(['idle-gone.in']), NixiEppException::PROTOCOL, 'not sent: the session ended');
+    throwsKind(fn () => $c->domain->check(['idle-gone-example.in']), NixiEppException::PROTOCOL, 'not sent: the session ended');
     eq([], $reg->commands(), 'nothing was sent on the dead connection');
     $c->connect();
-    eq(true, $c->domain->check(['idle-back.in'])->available('idle-back.in'));
+    eq(true, $c->domain->check(['idle-back-example.in'])->available('idle-back-example.in'));
     $c->close();
 });

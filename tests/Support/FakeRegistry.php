@@ -8,7 +8,8 @@ namespace AllsWeb\NixiEpp\Tests\Support;
  * The state and the answers of the fake .IN registry. Only ever listens on 127.0.0.1.
  *
  * It follows the answers measured on the .IN Registry's OT&E (12 Dec 2026): errors carry the
- * standard <msg> and the detail in <extValue><reason>; a renew with a stale curExpDate is 2004
+ * standard <msg> and the detail in <value><msg>; info honours hosts="none|del|sub|all" (RFC 5731:
+ * "none" leaves out the name servers); adding a name server the domain has is 2302 "#31016"; a renew with a stale curExpDate is 2004
  * ("cannot renew ... incorrect expiry date"); a renew ends the add grace period; a new domain
  * without name servers is ok + inactive; a delete in add grace purges at once (1000), any other
  * delete is 1001 with pendingDelete and server holds; a documentation address is refused (2306) and
@@ -47,17 +48,42 @@ final class FakeRegistry
      * @param array<string, string> $accounts password by client id; the first one owns the seeded objects
      * @param list<string> $ext
      */
-    public function __construct(public array $accounts, public string $state, public array $ext)
+    public function __construct(public array $accounts, public string $state, public array $ext, string $seed = '')
     {
         $me = (string) array_key_first($accounts);
         $now = time();
         $this->contacts['other_1'] = ['id' => 'other_1', 'clID' => self::OTHER, 'name' => 'Other Owner', 'cc' => 'IN', 'email' => 'other@example.in', 'voice' => '+91.1111111111', 'authInfo' => 'Other-Contact1', 'crDate' => $now];
-        $this->domains['foreign.in'] = $this->newDomain('foreign.in', self::OTHER, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'Foreign-Auth1');
-        $this->domains['incoming.in'] = $this->newDomain('incoming.in', $me, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'Incoming-Auth1');
-        $this->domains['incoming.in']['transfer'] = ['status' => 'pending', 'reID' => self::OTHER, 'reDate' => $now - 3600, 'acID' => $me, 'acDate' => $now + 86400 * 5];
-        $this->domains['incoming.in']['statuses'] = ['pendingTransfer'];
-        $this->queue($me, 'Transfer requested.', $this->trnData('incoming.in'), $now - 7200);
+        $this->domains['foreign-example.in'] = $this->newDomain('foreign-example.in', self::OTHER, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'Foreign-Auth1');
+        $this->domains['incoming-example.in'] = $this->newDomain('incoming-example.in', $me, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'Incoming-Auth1');
+        $this->domains['incoming-example.in']['transfer'] = ['status' => 'pending', 'reID' => self::OTHER, 'reDate' => $now - 3600, 'acID' => $me, 'acDate' => $now + 86400 * 5];
+        $this->domains['incoming-example.in']['statuses'] = ['pendingTransfer'];
+        $this->queue($me, 'Transfer requested.', $this->trnData('incoming-example.in'), $now - 7200);
         $this->queue($me, 'Domain auto-renewed.', '', $now - 3600);
+        if ($seed === 'readme') {
+            $this->seedReadme($me, $now);
+        }
+    }
+
+    /** What the README's examples assume the registrar's account holds. */
+    private function seedReadme(string $me, int $now): void
+    {
+        foreach (['example_7k2q9zbd', 'example_owner2', 'example_tech0001', 'example_oldtech1'] as $id) {
+            $this->contacts[$id] = ['id' => $id, 'clID' => $me, 'name' => 'Asha Rao', 'org' => 'Example Pvt Ltd', 'street' => ['12 MG Road'], 'city' => 'Bengaluru',
+                'sp' => 'Karnataka', 'pc' => '560001', 'cc' => 'IN', 'voice' => '+91.8012345678', 'email' => 'asha@example.in', 'authInfo' => 'Contact-Auth-1', 'crDate' => $now - 86400 * 400];
+        }
+        foreach (['ns1.example.net', 'ns2.example.net', 'ns3.example.net'] as $h) {
+            $this->hosts[$h] = ['name' => $h, 'addrs' => [], 'clID' => $me, 'crDate' => $now - 86400 * 400];
+        }
+        $d = $this->newDomain('example.in', $me, 'example_7k2q9zbd', $now - 86400 * 400, $now + 86400 * 330, 'Example-Auth-1');
+        $d['contacts'] = ['admin' => ['example_7k2q9zbd'], 'tech' => ['example_7k2q9zbd', 'example_oldtech1'], 'billing' => ['example_7k2q9zbd']];
+        $d['ns'] = ['ns1.example.net', 'ns2.example.net'];
+        $this->domains['example.in'] = $d;
+        $this->domains['example-transfer.in'] = $this->newDomain('example-transfer.in', self::OTHER, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'code-from-the-owner');
+        foreach (['example-away1.in', 'example-away2.in'] as $n) {
+            $this->domains[$n] = $this->newDomain($n, $me, 'example_7k2q9zbd', $now - 86400 * 400, $now + 86400 * 330, 'Away-Auth-1');
+            $this->domains[$n]['transfer'] = ['status' => 'pending', 'reID' => self::OTHER, 'reDate' => $now - 3600, 'acID' => $me, 'acDate' => $now + 86400 * 5];
+            $this->domains[$n]['statuses'] = ['pendingTransfer'];
+        }
     }
 
     private function queue(string $clid, string $msg, string $data, ?int $at = null): void
@@ -90,6 +116,17 @@ final class FakeRegistry
             . ($ext !== '' ? '<svcExtension>' . $ext . '</svcExtension>' : '') . '</svcMenu>'
             . '<dcp><access><all/></access><statement><purpose><admin/><prov/></purpose><recipient><ours/><public/></recipient><retention><stated/></retention></statement></dcp>'
             . '</greeting></epp>';
+    }
+
+    /** UTF-8 read as Latin-1 and written out as UTF-8 again: how the registry echoes a U-label. */
+    public static function mojibake(string $s): string
+    {
+        $out = '';
+        foreach (str_split($s) as $ch) {
+            $b = ord($ch);
+            $out .= $b < 0x80 ? $ch : chr(0xC0 | ($b >> 6)) . chr(0x80 | ($b & 0x3F));
+        }
+        return $out;
     }
 
     public static function esc(string $s): string
@@ -168,9 +205,9 @@ final class FakeRegistry
                 default => self::response(2307, $clTRID),
             };
         } catch (EppFault $f) {
-            // As the registry does: the standard text in <msg>, the detail in <extValue><reason>.
+            // As the registry does: the standard text in <msg>, the detail in <value><msg>.
             $extra = $f->extra !== '' ? $f->extra
-                : ($f->getMessage() !== '' ? '<extValue><value><undef/></value><reason>' . self::esc($f->getMessage()) . '</reason></extValue>' : '');
+                : ($f->getMessage() !== '' ? '<value><msg>' . self::esc($f->getMessage()) . '</msg></value>' : '');
             $xml = self::response($f->eppCode, $clTRID, '', '', $extra);
         }
         return ['xml' => $xml, 'close' => false];
@@ -319,7 +356,7 @@ final class FakeRegistry
             $cd = '';
             foreach (self::texts($x, 'domain:name', $obj) as $n) {
                 $n = strtolower($n);
-                $taken = isset($this->domains[$n]) || str_starts_with($n, 'reserved.');
+                $taken = isset($this->domains[$n]) || str_starts_with($n, 'reserved-');
                 $cd .= '<domain:cd><domain:name avail="' . ($taken ? '0' : '1') . '">' . self::esc($n) . '</domain:name>'
                     . ($taken ? '<domain:reason>' . (isset($this->domains[$n]) ? 'In use' : 'Reserved') . '</domain:reason>' : '') . '</domain:cd>';
             }
@@ -342,12 +379,15 @@ final class FakeRegistry
                     $contacts .= '<domain:contact type="' . $type . '">' . self::esc($id) . '</domain:contact>';
                 }
             }
+            // RFC 5731 hosts attribute: "all" (default) both, "del" name servers, "sub" subordinate
+            // hosts, "none" neither.
+            $hostsAttr = $x->query('domain:name', $obj)->item(0)?->getAttribute('hosts') ?: 'all';
             $ns = '';
-            foreach ($d['ns'] as $h) {
+            foreach (in_array($hostsAttr, ['all', 'del'], true) ? $d['ns'] : [] as $h) {
                 $ns .= '<domain:hostObj>' . self::esc($h) . '</domain:hostObj>';
             }
             $sub = '';
-            foreach ($this->hosts as $h) {
+            foreach (in_array($hostsAttr, ['all', 'sub'], true) ? $this->hosts : [] as $h) {
                 if (str_ends_with($h['name'], '.' . $name)) {
                     $sub .= '<domain:host>' . self::esc($h['name']) . '</domain:host>';
                 }
@@ -379,14 +419,24 @@ final class FakeRegistry
             if (isset($this->domains[$name])) {
                 throw new EppFault(2302, 'Object exists: this domain name already exists in the registry');
             }
-            if (str_starts_with($name, 'reserved.')) {
+            if (str_starts_with($name, 'reserved-')) {
                 throw new EppFault(2308, 'registration of domain ' . $name . ' is restricted by policy "Reserved"');
             }
-            // OT&E refused an IDN table under .in (2004 "idn table hin_deva invalid for this tld").
-            // Under .भारत the answer is not measured yet: the fake accepts it.
+            // OT&E: the table "hi" is the registry's hin_deva. Under .in it is refused (2004 "idn table
+            // hin_deva invalid for this tld"); under .भारत it is a table, and a label holding
+            // Devanagari digits (or ASCII) is refused, the U-label quoted garbled. Without the idn
+            // extension an IDN under .in is 2004 "idn_table required for idn" (OT&E run 2).
             $table = self::text($x, '../e:extension/idn:data/idn:table', $cmd);
+            $uname = self::text($x, '../e:extension/idn:data/idn:uname', $cmd);
+            $regTable = $table === 'hi' ? 'hin_deva' : $table;
+            if ($table === '' && str_contains($name, 'xn--')) {
+                throw new EppFault(2004, 'idn_table required for idn');
+            }
             if ($table !== '' && str_ends_with($name, '.in')) {
-                throw new EppFault(2004, "idn table $table invalid for this tld");
+                throw new EppFault(2004, "idn table $regTable invalid for this tld");
+            }
+            if ($table !== '' && !preg_match('/^[\x{0900}-\x{0963}\x{0970}-\x{097F}]+\.भारत$/u', $uname)) {
+                throw new EppFault(2004, 'invalid idn "' . self::mojibake($uname) . '" for table "' . $regTable . '"');
             }
             $registrant = strtolower(self::text($x, 'domain:registrant', $obj));
             if (!isset($this->contacts[$registrant])) {
@@ -412,6 +462,7 @@ final class FakeRegistry
             $d = $this->newDomain($name, $this->clid, $registrant, $now, (int) strtotime("+$years years", $now), self::text($x, 'domain:authInfo/domain:pw', $obj));
             $d['contacts'] = $contacts;
             $d['ns'] = $ns;
+            $d['uname'] = $uname;
             // A name starting "aged-" behaves like a domain past its add grace period.
             $d['rgp'] = str_starts_with($name, 'aged-') ? [] : ['addPeriod'];
             foreach ($x->query('../e:extension/secDNS:create/secDNS:dsData', $cmd) as $ds) {
@@ -483,6 +534,9 @@ final class FakeRegistry
                     if ($op === 'add') {
                         if (!isset($this->hosts[$h])) {
                             throw new EppFault(2308, 'host association mapping references a nonexistent host name');
+                        }
+                        if (in_array($h, $d['ns'], true)) {
+                            throw new EppFault(2302, '#31016 - domain - host association already exists');
                         }
                         $d['ns'][] = $h;
                     } else {

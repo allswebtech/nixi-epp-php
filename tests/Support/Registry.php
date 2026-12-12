@@ -21,7 +21,7 @@ final class Registry
     public readonly int $port;
     public readonly string $state;
 
-    /** @param array{ext?: list<string>, tls12?: bool, cert?: string, idle?: float} $opts */
+    /** @param array{ext?: list<string>, tls12?: bool, cert?: string, idle?: float, seed?: string} $opts */
     public function __construct(array $opts = [])
     {
         $this->state = Files::tempDir('registry');
@@ -31,6 +31,9 @@ final class Registry
             '--clid2=' . self::CLIENT_ID_B, '--pw2=' . self::PASSWORD_B];
         if (isset($opts['idle'])) {
             $cmd[] = '--idle=' . $opts['idle'];
+        }
+        if (isset($opts['seed'])) {
+            $cmd[] = '--seed=' . $opts['seed'];
         }
         if (isset($opts['ext'])) {
             $cmd[] = '--ext=' . implode(',', $opts['ext']);

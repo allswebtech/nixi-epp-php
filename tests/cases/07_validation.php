@@ -9,8 +9,8 @@ use AllsWeb\NixiEpp\NixiEppException;
 test('validation: domain names: LDH, lower-cased, two or three labels ending in .in', function () {
     eq('example.in', Validate::domainName(' Example.IN. '));
     eq('example.co.in', Validate::domainName('example.co.in'));
-    eq('xn--h2brj9c.in', Validate::domainName('xn--h2brj9c.in'));
-    eq('a-b.firm.in', Validate::domainName('a-b.firm.in'));
+    eq('xn--11b5bs3a9aj6g.in', Validate::domainName('xn--11b5bs3a9aj6g.in'));
+    eq('a-b-example.firm.in', Validate::domainName('a-b-example.firm.in'));
     eq('example.newzone.in', Validate::domainName('example.newzone.in'), 'no hard-coded zone list');
     foreach (['example.com', 'in', '.in', 'exa_mple.in', '-example.in', 'example-.in', 'ex--ample.in', 'a.b.co.in',
         str_repeat('a', 64) . '.in', 'exam ple.in', "ex\nample.in", 'example..in'] as $bad) {
@@ -26,17 +26,17 @@ test('validation: domain names: LDH, lower-cased, two or three labels ending in 
 
 test('validation: internationalised names are converted with ext-intl, or refused with what to do', function () {
     // The Unicode form of an A-label needs no extension (RFC 3492 decoder).
-    eq('भारत.in', Validate::unicode('xn--h2brj9c.in'));
-    eq('ns1.भारत.in', Validate::unicode('NS1.xn--h2brj9c.in'));
-    eq('plain.in', Validate::unicode('plain.in'));
+    eq('परीक्षा.in', Validate::unicode('xn--11b5bs3a9aj6g.in'));
+    eq('ns1.परीक्षा.in', Validate::unicode('NS1.xn--11b5bs3a9aj6g.in'));
+    eq('plain-example.in', Validate::unicode('plain-example.in'));
     if (function_exists('idn_to_ascii')) {
-        eq('xn--h2brj9c.in', Validate::domainName('भारत.in'));
-        eq('xn--h2brj9c.co.in', Validate::domainName('भारत.CO.in'));
-        eq('ns1.xn--h2brj9c.in', Validate::hostName('ns1.भारत.in'));
+        eq('xn--11b5bs3a9aj6g.in', Validate::domainName('परीक्षा.in'));
+        eq('xn--11b5bs3a9aj6g.co.in', Validate::domainName('परीक्षा.CO.in'));
+        eq('ns1.xn--11b5bs3a9aj6g.in', Validate::hostName('ns1.परीक्षा.in'));
         throwsKind(fn () => Validate::domainName("a\u{200D}b.in"), NixiEppException::VALIDATION, 'not a valid internationalised');
     } else {
-        throwsKind(fn () => Validate::domainName('भारत.in'), NixiEppException::VALIDATION, 'install the PHP intl extension');
-        throwsKind(fn () => Validate::hostName('ns1.भारत.in'), NixiEppException::VALIDATION, 'xn--');
+        throwsKind(fn () => Validate::domainName('परीक्षा.in'), NixiEppException::VALIDATION, 'install the PHP intl extension');
+        throwsKind(fn () => Validate::hostName('ns1.परीक्षा.in'), NixiEppException::VALIDATION, 'xn--');
     }
 });
 
@@ -147,7 +147,7 @@ test('validation: unknown keys, wrong statuses, DS records and fees are refused 
     throwsKind(fn () => $c->domain->update('example.in', ['add' => ['dsData' => [['keyTag' => 1, 'alg' => 8, 'digestType' => 2, 'digest' => 'XYZ']]]]), NixiEppException::VALIDATION, 'hexadecimal');
     throwsKind(fn () => $c->domain->renew('example.in', '2027-01-01', 1, ['fee' => ['amount' => 9.99]]), NixiEppException::VALIDATION, 'decimal amount as a string');
     throwsKind(fn () => $c->domain->check([]), NixiEppException::VALIDATION, 'non-empty list');
-    throwsKind(fn () => $c->domain->check(['a.in'], ['fee' => ['command' => 'delete']]), NixiEppException::VALIDATION, 'one of create, renew, transfer, restore');
+    throwsKind(fn () => $c->domain->check(['a-example.in'], ['fee' => ['command' => 'delete']]), NixiEppException::VALIDATION, 'one of create, renew, transfer, restore');
     throwsKind(fn () => $c->domain->restoreReport('example.in', ['preData' => 'a', 'postData' => 'b', 'delTime' => '2026-12-01T00:00:00Z', 'resTime' => '2026-12-01T00:00:00Z', 'resReason' => 'r', 'statements' => []]), NixiEppException::VALIDATION, 'one or two');
     throwsKind(fn () => $c->host->create('ns1.example.in', ['999.1.1.1']), NixiEppException::VALIDATION, 'not an IPv4 or IPv6');
     throwsKind(fn () => $c->poll->ack(''), NixiEppException::VALIDATION, 'message id');

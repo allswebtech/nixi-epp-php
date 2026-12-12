@@ -12,17 +12,17 @@ test('concurrency: two clients in one process keep separate sessions, clTRIDs an
     $a->connect();
     $b->connect();
     for ($i = 0; $i < 5; $i++) {
-        eq(true, $a->domain->check(["a-$i.in"])->available("a-$i.in"));
-        eq(true, $b->domain->check(["b-$i.in"])->available("b-$i.in"));
+        eq(true, $a->domain->check(["a-$i-example.in"])->available("a-$i-example.in"));
+        eq(true, $b->domain->check(["b-$i-example.in"])->available("b-$i-example.in"));
     }
     // A's session offers fees, B's does not: the extension lists are not shared.
-    ok($a->domain->check(['fee-a.in'], ['fee' => ['command' => 'create']])->item('fee-a.in')?->fee !== null);
-    throwsKind(fn () => $b->domain->check(['fee-b.in'], ['fee' => ['command' => 'create']]), AllsWeb\NixiEpp\NixiEppException::VALIDATION);
+    ok($a->domain->check(['fee-a-example.in'], ['fee' => ['command' => 'create']])->item('fee-a-example.in')?->fee !== null);
+    throwsKind(fn () => $b->domain->check(['fee-b-example.in'], ['fee' => ['command' => 'create']]), AllsWeb\NixiEpp\NixiEppException::VALIDATION);
     // One session failing leaves the other in step.
     $regA->steer([['on' => 'domain:check', 'do' => 'wrong_cltrid']]);
-    throwsKind(fn () => $a->domain->check(['x.in']), AllsWeb\NixiEpp\NixiEppException::PROTOCOL);
+    throwsKind(fn () => $a->domain->check(['x-example.in']), AllsWeb\NixiEpp\NixiEppException::PROTOCOL);
     ok($b->isConnected());
-    eq(true, $b->domain->check(['still-fine.in'])->available('still-fine.in'));
+    eq(true, $b->domain->check(['still-fine-example.in'])->available('still-fine-example.in'));
     $a->close();
     $b->close();
     foreach ([[$regA, 'AAA-'], [$regB, 'BBB-']] as [$reg, $prefix]) {

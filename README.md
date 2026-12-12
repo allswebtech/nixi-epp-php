@@ -205,10 +205,7 @@ If it prints the server name, your certificate, key, password and whitelist are 
 
 Production has its own password, certificate and whitelist. Make a key and CSR for production
 (steps 2 and 3 in the production console), whitelist the production server's IP, and change one option:
-
-```php
-'environment' => 'production',   // epp.nixiregistry.in:700
-```
+`'environment' => 'production'` (the library then connects to `epp.nixiregistry.in:700`).
 
 ## Usage
 
@@ -223,7 +220,7 @@ $client = new NixiEppClient([
     'password'        => getenv('NIXI_EPP_PASSWORD'),   // 6 to 16 characters
     'certificate'     => '/etc/nixi-epp/client.crt',    // a path or a PEM string; leaf, leaf + chain or full chain
     'privateKey'      => '/etc/nixi-epp/client.key',    // a path or a PEM string
-    'passphrase'      => getenv('NIXI_EPP_KEY_PASS'),   // only for an encrypted key
+    'passphrase'      => null,           // only for an encrypted key, for example getenv('NIXI_EPP_KEY_PASS')
     'caFile'          => null,           // only to override the bundled server root
     'timeouts'        => ['connect' => 10, 'read' => 30],   // seconds
     'logger'          => fn (array $event) => error_log(json_encode($event)),
@@ -233,6 +230,9 @@ $client = new NixiEppClient([
 ```
 
 `host` and `port` exist for tests; a `host` override never uses the bundled CA, so it needs `caFile`.
+`allowDocumentationAddresses` (test-only, default `false`) lets documentation addresses (RFC 5737,
+RFC 3849) through as glue; it is refused without a `host` override, because the .IN Registry refuses
+them.
 Creating a client opens nothing; a wrong option throws a `config` error at once.
 
 ### Session
@@ -270,12 +270,12 @@ $r->available('example.in');                 // true, false, or null when not an
 $r = $client->domain->check(['example.in'], ['fee' => ['command' => 'create', 'years' => 1]]);
 echo $r->domains[0]->fee?->total, ' ', $r->domains[0]->fee?->currency;   // "500.00 INR" (strings, never floats); ->class "standard"
 
-// Info
-$d = $client->domain->info('example.in');    // ['hosts' => 'all'|'del'|'sub'|'none', 'authInfo' => '...']
+// Info: options 'hosts' => 'all' (default), 'del', 'sub' or 'none', and 'authInfo' for a domain of another registrar
+$d = $client->domain->info('example.in');
 $d->statuses;           // ['ok'] or ['clientTransferProhibited', ...]
-$d->contacts;           // ['admin' => 'EXAMPLE_7K2Q9ZBD4M', 'tech' => ..., 'billing' => ...]: the first of each role
+$d->contacts;           // ['admin' => 'example_7k2q9zbd', 'tech' => ..., 'billing' => ...]: the first of each role
 $d->contactList;        // [['type' => 'tech', 'id' => '...'], ...]: every contact, when a role holds more than one
-$d->uname;              // the name in Unicode ('भारत.in' for xn--h2brj9c.in); $d->idnTable from idn-1.0
+$d->uname;              // the name in Unicode ('उदाहरण.भारत' for xn--p1b6ci4b4b3a.xn--h2brj9c); $d->idnTable from idn-1.0
 $d->nameservers;        // ['ns1.example.net', 'ns2.example.net']
 $d->exDate;             // '2027-12-12T08:30:00.000Z' (ISO 8601, UTC)
 $d->date->exDate;       // '2027-12-12' (the UTC day: what renew() takes)
@@ -284,10 +284,10 @@ $d->authInfo;           // the auth code (sponsor only)
 
 // Create
 $created = $client->domain->create([
-    'name'        => 'example.in',
+    'name'        => 'example.co.in',
     'years'       => 1,                                  // 1 to 10
-    'registrant'  => 'EXAMPLE_7K2Q9ZBD4M',
-    'contacts'    => ['admin' => 'EXAMPLE_7K2Q9ZBD4M', 'tech' => 'EXAMPLE_7K2Q9ZBD4M', 'billing' => 'EXAMPLE_7K2Q9ZBD4M'],
+    'registrant'  => 'EXAMPLE_7K2Q9ZBD',
+    'contacts'    => ['admin' => 'EXAMPLE_7K2Q9ZBD', 'tech' => 'EXAMPLE_7K2Q9ZBD', 'billing' => 'EXAMPLE_7K2Q9ZBD'],
     'nameservers' => ['ns1.example.net', 'ns2.example.net'],   // the host objects must exist
     // 'authInfo' => '...',  generated when left out
     // 'dsData'   => [['keyTag' => 12345, 'alg' => 13, 'digestType' => 2, 'digest' => '49FD46E6...']],
@@ -296,8 +296,8 @@ $created = $client->domain->create([
 $created->authInfo;     // store it: it is the transfer code
 $created->pending;      // true when the registry answered 1001 (it finishes later)
 
-// An internationalised name: pass it in Unicode (needs ext-intl) or as xn--, with the registry's IDN table
-$client->domain->create(['name' => 'उदाहरण.भारत', 'idnTable' => 'hi', 'registrant' => '...', 'contacts' => [...]]);
+// An internationalised name under .भारत, with the registry's IDN table: in Unicode ('उदाहरण.भारत', needs ext-intl) or as xn--
+$client->domain->create(['name' => 'xn--p1b6ci4b4b3a.xn--h2brj9c', 'idnTable' => 'hi', 'registrant' => 'EXAMPLE_7K2Q9ZBD', 'contacts' => ['admin' => 'EXAMPLE_7K2Q9ZBD']]);
 
 // Renew: curExpDate is the current expiry day, so a retried renew cannot charge twice
 $info = $client->domain->info('example.in');
@@ -306,8 +306,8 @@ $client->domain->renew('example.in', $info->date->exDate, 1);   // a stale day i
 // Update: add, rem, chg (the registry applies removals, then changes, then additions)
 $client->domain->update('example.in', [
     'add' => ['nameservers' => ['ns3.example.net'], 'statuses' => ['clientHold']],
-    'rem' => ['nameservers' => ['ns1.example.net'], 'contacts' => [['type' => 'tech', 'id' => 'OLD_ID']]],
-    'chg' => ['registrant' => 'EXAMPLE_NEWOWNER1'],
+    'rem' => ['nameservers' => ['ns1.example.net'], 'contacts' => [['type' => 'tech', 'id' => 'EXAMPLE_OLDTECH1']]],
+    'chg' => ['registrant' => 'EXAMPLE_OWNER2'],
 ]);
 $client->domain->update('example.in', ['rem' => ['dsData' => 'all']]);   // remove every DS record
 
@@ -315,7 +315,7 @@ $client->domain->update('example.in', ['rem' => ['dsData' => 'all']]);   // remo
 $client->domain->delete('example.in');
 $client->domain->restore('example.in');
 $client->domain->restoreReport('example.in', [
-    'preData'    => 'Name servers ns1.example.net, ns2.example.net; registrant EXAMPLE_7K2Q9ZBD4M',
+    'preData'    => 'Name servers ns1.example.net, ns2.example.net; registrant EXAMPLE_7K2Q9ZBD',
     'postData'   => 'The same',
     'delTime'    => '2026-12-01T10:00:00Z',
     'resTime'    => '2026-12-03T09:00:00Z',
@@ -326,12 +326,13 @@ $client->domain->restoreReport('example.in', [
     ],
 ]);
 
-// Transfers
-$client->domain->transferRequest('example.in', ['authInfo' => 'code-from-the-owner']);  // 'years', 'fee' optional
-$client->domain->transferQuery('example.in');
-$client->domain->transferApprove('example.in');   // as the losing registrar
-$client->domain->transferReject('example.in');    // as the losing registrar
-$client->domain->transferCancel('example.in');    // as the gaining registrar
+// Transfers in: a domain of another registrar, with the auth code its owner gave you
+$client->domain->transferRequest('example-transfer.in', ['authInfo' => 'code-from-the-owner']);  // 'years', 'fee' optional
+$client->domain->transferQuery('example-transfer.in');
+$client->domain->transferCancel('example-transfer.in');   // as the gaining registrar
+// Transfers out: another registrar asked for one of your domains
+$client->domain->transferApprove('example-away1.in');     // as the losing registrar
+$client->domain->transferReject('example-away2.in');      // as the losing registrar
 ```
 
 ### Domain helpers
@@ -347,7 +348,7 @@ $r->added; $r->removed; $r->hostsCreated; $r->changed();
 $client->domain->setLock('example.in', true);          // clientTransferProhibited on (false: off); ->changed
 $client->domain->getAuthCode('example.in');            // ->authInfo (null when you do not sponsor it), ->sponsored
 $client->domain->resetAuthCode('example.in');          // a new secure random code; ->authInfo
-$client->domain->setContacts('example.in', ['registrant' => 'EXAMPLE_NEWOWNER1', 'tech' => 'EXAMPLE_TECH0001']);
+$client->domain->setContacts('example.in', ['registrant' => 'EXAMPLE_OWNER2', 'tech' => 'EXAMPLE_TECH0001']);
 // each role given becomes exactly that id (or list of ids); roles left out are not touched
 ```
 
@@ -359,6 +360,7 @@ domain before the answer was lost. Retry it in a new session; if the retry says 
 registered; otherwise another registrar holds it.
 
 ```php
+$input = ['name' => 'example-new.in', 'registrant' => 'EXAMPLE_7K2Q9ZBD', 'contacts' => ['admin' => 'EXAMPLE_7K2Q9ZBD']];
 try {
     $created = $client->domain->create($input);
 } catch (NixiEppException $e) {
@@ -388,7 +390,7 @@ EPP 2004 instead of charging twice.
 
 ```php
 $c = $client->contact->create([
-    // 'id' => 'EXAMPLE_7K2Q9ZBD4M',   // generated from contactIdPrefix when left out
+    // 'id' => 'EXAMPLE_7K2Q9ZBD',   // generated from contactIdPrefix when left out
     'name'   => 'Asha Rao',
     'org'    => 'Example Pvt Ltd',
     'street' => ['12 MG Road', 'Floor 3'],   // 1 to 3 lines
@@ -399,19 +401,19 @@ $c = $client->contact->create([
     'voice'  => '+91.8012345678',            // +CC.NUMBER
     'email'  => 'asha@example.in',
 ]);
-$c->id; $c->authInfo;
+$c->id; $c->authInfo;   // the id in the registry's lower case, for example example_7k2q9zbd
 
-$client->contact->check(['EXAMPLE_7K2Q9ZBD4M'])->available('EXAMPLE_7K2Q9ZBD4M');
-$client->contact->info('EXAMPLE_7K2Q9ZBD4M');
-$client->contact->update('EXAMPLE_7K2Q9ZBD4M', ['chg' => ['email' => 'new@example.in', 'fax' => '']]);  // '' clears the fax
-$client->contact->delete('EXAMPLE_7K2Q9ZBD4M');
+$client->contact->check([$c->id])->available($c->id);   // false: it exists now
+$client->contact->info($c->id);
+$client->contact->update($c->id, ['chg' => ['email' => 'new@example.in', 'fax' => '']]);  // '' clears the fax
+$client->contact->delete($c->id);                       // only while no domain uses it
 ```
 
 Postal fields must be plain ASCII: the registry refuses other characters in the international address
 (EPP 2005), so the library refuses them first and names the field.
 
-The registry keeps contact ids in lower case: `create(['id' => 'EXAMPLE_7K2Q9ZBD4M', ...])` answers
-`example_7k2q9zbd4m`, and `->id` is the registry's form. Store that one. Ids are compared without case
+The registry keeps contact ids in lower case: `create(['id' => 'EXAMPLE_7K2Q9ZBD', ...])` answers
+`example_7k2q9zbd`, and `->id` is the registry's form. Store that one. Ids are compared without case
 everywhere in the library (`setContacts()` sees `EXAMPLE_1` and `example_1` as the same contact).
 
 ### Hosts (name servers)
@@ -421,12 +423,13 @@ real public addresses there. The registry refuses documentation, private, loopba
 multicast and other special-use addresses as glue (OT&E answers 2306 "forbidden by rule ... Reserved
 for TEST-NET-1"), so the library refuses them first and names the field. A host inside `.in` or
 `.भारत` (`ns1.example.in`) needs at least one address (OT&E: 2308 "requires glue"); a host elsewhere
-(`ns1.example.net`) takes none. An address you remove may be anything.
+(`ns1.example.net`) takes none. An address you remove may be anything. (The README's examples run in
+the test suite against a test registry, with the test-only `allowDocumentationAddresses` option.)
 
 ```php
 $client->host->check(['ns1.example.in']);
 $client->host->create('ns1.example.in', ['203.0.113.10', '2001:db8::10']);   // glue for a host inside .in
-$client->host->create('ns1.example.net');                                    // a host elsewhere takes no IPs
+$client->host->create('ns4.example.net');                                    // a host elsewhere takes no IPs
 $client->host->info('ns1.example.in')->addrs;
 $client->host->update('ns1.example.in', ['add' => ['addrs' => ['203.0.113.11']], 'rem' => ['addrs' => ['203.0.113.10']]]);
 $client->host->setAddresses('ns1.example.in', ['203.0.113.11']);   // exactly this list
@@ -463,7 +466,7 @@ auth code replaced by `***`. A logger that throws never breaks the session.
 
 ```php
 NixiEppClient::generateAuthCode();              // 16 characters from a secure random source
-NixiEppClient::generateContactId('EXAMPLE');    // EXAMPLE_7K2Q9ZBD4M
+NixiEppClient::generateContactId('EXAMPLE');    // EXAMPLE_7K2Q9ZBD (16 characters at most)
 ```
 
 ## Errors
@@ -475,7 +478,7 @@ Everything throws one class, `AllsWeb\NixiEpp\NixiEppException`, with `kind`, `r
 use AllsWeb\NixiEpp\NixiEppException;
 
 try {
-    $client->domain->create([...]);
+    $client->domain->create(['name' => 'example.in', 'registrant' => 'EXAMPLE_7K2Q9ZBD', 'contacts' => ['admin' => 'EXAMPLE_7K2Q9ZBD']]);
 } catch (NixiEppException $e) {
     if ($e->kind === NixiEppException::COMMAND && $e->eppCode === 2302) {
         // the name is taken
@@ -565,8 +568,15 @@ Glue must be the name server's public address. Use the address your name server 
 Create the host with its addresses: `host->create('ns1.example.in', ['<public IPv4>'])`, or in
 `setNameservers()` pass `['name' => 'ns1.example.in', 'addrs' => [...]]`.
 
-**`command: domain:create failed: ... (idn table ... invalid for this tld) [EPP 2004]`**
-On OT&E the registry refused an IDN table under `.in`. Internationalised names belong under `.भारत`.
+**`command: domain:create failed: ... (idn table hin_deva invalid for this tld) [EPP 2004]`** or **`(idn_table required for idn)`**
+IDN is not available under `.in` with the tables known so far (the table `hi` is the registry's
+`hin_deva`); `.भारत` with `hi` works. See
+[Can I register internationalised (IDN) names?](#can-i-register-internationalised-idn-names).
+
+**`command: domain:create failed: ... (invalid idn "à¤ªà¤°..." for table "hin_deva") [EPP 2004]`**
+The label holds a character the table does not allow (on OT&E: Devanagari digits). The registry quotes
+the name garbled (UTF-8 read as Latin-1); the library never relies on an echoed U-label, so results
+still carry the name you sent and its `uname`.
 
 **`command: contact:delete failed: ... (object ... is still in use) [EPP 2305]`**
 A domain still names the contact. A deleted domain keeps its contacts while it is in `pendingDelete`
@@ -590,8 +600,13 @@ second client for that work.
 - **Verification:** the registry's certificate, host name and expiry are always checked, with TLS 1.2 or
   newer. There is no option to turn this off, so the password never goes to an unverified server.
 - **Logs:** the logger and every error message mask `pw`, `newPW` and `authInfo` at any depth, and any
-  secret the registry echoes back. `var_dump()` and `print_r()` of a client or a result hide the password
-  and auth codes too; avoid `var_export()` on a client.
+  secret the registry echoes back. The password, the key, its passphrase and auth codes in flight are
+  kept in objects that show only `***`, so `print_r()`, `var_dump()` and `var_export()` of the client or
+  of `$client->domain`, `$client->host`, `$client->contact` and `$client->poll` never show them, and
+  exceptions carry no call arguments in their stack traces (on PHP 8.1 as well, where
+  `#[\SensitiveParameter]` does not exist). `print_r()` and `var_dump()` of a result mask its auth code.
+- **Trust:** only the bundled registry root (or your `caFile`) is trusted. The library sets an empty
+  `capath`, so a CA folder from php.ini (`openssl.capath`) adds nothing.
 - **Whitelisting:** the registry admits only whitelisted IPs; keep that list to the servers that need it.
 - **Report a vulnerability** privately: see [SECURITY.md](SECURITY.md).
 
@@ -619,13 +634,13 @@ without an `ote` label, never holds more than four sessions at once, tries exact
 and deletes what it created at the end.
 
 It needs PHP 8.1 or newer with `openssl` and `dom`, on a server whose IP is whitelisted for OT&E. It
-needs no Composer and no `vendor/` folder. Copy the repository with its tests (the Composer package
-leaves them out), for example:
+needs no Composer and no `vendor/` folder. Run it from a **git clone** of this repository: the
+Composer package and a plain `git archive` leave `tests/` out (it is export-ignored), so the suite is
+not in them.
 
 ```bash
 git clone https://github.com/allswebtech/nixi-epp-php.git
-# or, from a clone: the package files plus tests/
-mkdir nixi-epp && git archive HEAD | tar -x -C nixi-epp && git archive --prefix=tests/ HEAD:tests | tar -x -C nixi-epp
+cd nixi-epp-php
 ```
 
 Then set the variables and run it:
@@ -674,56 +689,70 @@ password is in force, and the temporary one is in `password-recovery.txt` (mode 
 
 ## FAQ
 
-**How do I connect to the NIXI EPP server?**
+### How do I connect to the NIXI EPP server?
 Use TLS on port 700 with the client certificate from the registry console: `epp.nixiregistry.in` for
 production and `epp.ote.nixiregistry.in` for OT&E. With this library, pass `environment`, `clientId`,
 `password`, `certificate` and `privateKey` and call `connect()`; your server's IP must be whitelisted.
 
-**Which certificate file do I use?**
+### Which certificate file do I use?
 The certificate (leaf) download, or the full chain, as `certificate`, with the key you made the CSR with
 as `privateKey`. You do not need the server CA chain or the client CA: the library bundles the server
 root.
 
-**Does NIXI support loginSec?**
+### Does NIXI support loginSec?
 No. The .IN Registry does not offer the Login Security extension (RFC 8807), so the EPP password must be
 6 to 16 characters; the library refuses a longer one with a clear message.
 
-**Is this the Tucows Registry EPP client?**
+### Is this the Tucows Registry EPP client?
 It is an EPP client for the .IN Registry, whose EPP platform Tucows Registry Services (TRS) operates, so
 it follows Tucows Registry's EPP rules for `.in`. It is unofficial and not made or endorsed by Tucows,
 NIXI or the .IN Registry.
 
-**What is the .IN Registry / inregistry EPP?**
+### What is the .IN Registry / inregistry EPP?
 It is the EPP (Extensible Provisioning Protocol) interface of the .IN Registry, run by NIXI, through which
 accredited registrars register and manage `.in` domains. This library is a PHP client for it.
 
-**What is the difference between .in and .co.in?**
+### What is the difference between .in and .co.in?
 Both are run by the .IN Registry. `example.in` is a second-level name; `example.co.in` is under one of the
 registry's second-level zones (`co.in`, `net.in`, `org.in`, `firm.in`, `gen.in`, `ind.in` and others).
 The commands are the same for both: the library accepts any name of two or three labels ending in `.in`
 or `.भारत` (the registry's internationalised top-level domain, `xn--h2brj9c`) and leaves the zone rules
 to the registry.
 
-**Can I register internationalised (IDN) names?**
+### Can I register internationalised (IDN) names?
 Yes. Pass the name in Unicode when PHP's `intl` extension is installed (it is converted to its `xn--`
 form with the UTS #46 rules), or pass the `xn--` form yourself. Give `idnTable` on create (for example
 `hi`); the library then sends the idn-1.0 extension with the table and the Unicode name. Results carry
-`uname`, the Unicode form, with or without `intl`. On OT&E the registry refused an IDN table under
-`.in` (2004), so register internationalised names under `.भारत`.
+`uname`, the Unicode form, with or without `intl`.
 
-**What is the difference between OT&E and production?**
+What the registry answered on OT&E (12 Dec 2026), for a label of Devanagari letters:
+
+| Zone | idn extension | Answer |
+|---|---|---|
+| `.भारत` (`xn--h2brj9c`) | table `hi` | 1000: created, and `info()` works |
+| `.in` | table `hi` | 2004 "idn table hin_deva invalid for this tld" |
+| `.in` | none | 2004 "idn_table required for idn" |
+
+So IDN is not available on `.in` with the tables we know; it is on `.भारत` with `hi`. The library does
+not refuse an IDN under `.in` itself, because the registry may offer another table; when the registry
+refuses an internationalised name, the error message links to this answer. Under `.भारत`, a label
+holding Devanagari digits (`परीक्षा०८३४०२`) was refused with 2004 "invalid idn ... for table hin_deva":
+use letters. The registry echoes U-labels garbled (UTF-8 read as Latin-1), so this library never takes
+a name from an echo: results keep the A-label you sent and compute `uname`.
+
+### What is the difference between OT&E and production?
 OT&E is the registry's test system: same commands, nothing real, its own password, certificate and IP
 whitelist. Production is live: names you create there are registered and charged. Start on OT&E.
 
-**Can I run several sessions at once?**
+### Can I run several sessions at once?
 Yes, one client per session, up to the registry's limit of 10 concurrent sessions per registrar. Clients
 share no state, so many can live in one PHP process.
 
-**How do I keep a session open in a long-running worker?**
+### How do I keep a session open in a long-running worker?
 The registry ends a session after 30 seconds without a command. Call `hello()` every 20 seconds or so
 while idle, or connect again when you have work.
 
-**Does it work with WHMCS?**
+### Does it work with WHMCS?
 This is a library for your own code. For WHMCS, use the
 [.IN Registry registrar module for WHMCS](https://github.com/allswebtech/inregistry-registrars-whmcs-module).
 
