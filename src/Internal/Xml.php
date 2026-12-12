@@ -26,6 +26,7 @@ final class Xml
     public const NS_SECDNS = 'urn:ietf:params:xml:ns:secDNS-1.1';
     public const NS_RGP = 'urn:ietf:params:xml:ns:rgp-1.0';
     public const NS_FEE = 'urn:ietf:params:xml:ns:fee-0.7';
+    public const NS_IDN = 'urn:ietf:params:xml:ns:idn-1.0';
 
     /** Escaped text for an element or a double-quoted attribute. */
     public static function esc(string|int $value): string

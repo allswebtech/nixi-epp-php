@@ -40,17 +40,8 @@ final class NixiEppClient
     public const EXT_FEE = 'urn:ietf:params:xml:ns:fee-0.7';
     public const EXT_SECDNS = 'urn:ietf:params:xml:ns:secDNS-1.1';
     public const EXT_RGP = 'urn:ietf:params:xml:ns:rgp-1.0';
-
-    /**
-     * The zones of the .IN Registry (December 2026): example.in, and example.<zone> for each
-     * second-level zone. Domain commands refuse other names before sending.
-     */
-    public const ZONES = [
-        'in', '5g.in', '6g.in', 'ai.in', 'am.in', 'bihar.in', 'biz.in', 'business.in', 'ca.in', 'cn.in', 'co.in',
-        'com.in', 'coop.in', 'cs.in', 'delhi.in', 'dr.in', 'er.in', 'firm.in', 'gen.in', 'gujarat.in', 'ind.in',
-        'info.in', 'int.in', 'internet.in', 'io.in', 'me.in', 'net.in', 'org.in', 'pg.in', 'post.in', 'pro.in',
-        'travel.in', 'tv.in', 'uk.in', 'up.in', 'us.in',
-    ];
+    /** The IDN table extension (draft-ietf-eppext-idnmap-02). */
+    public const EXT_IDN = 'urn:ietf:params:xml:ns:idn-1.0';
 
     private const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
     private const LOWER = 'abcdefghijklmnopqrstuvwxyz';
@@ -95,6 +86,27 @@ final class NixiEppClient
     public function connect(): Greeting
     {
         return $this->session->connect();
+    }
+
+    /**
+     * Changes the EPP login password: logs in again with <newPW> (closing an open session first),
+     * and keeps the session open. Later connects use the new password; store it, because the old
+     * one stops working.
+     *
+     * @param string $newPassword 6 to 16 characters
+     * @throws NixiEppException validation, or what connect() throws
+     */
+    public function changePassword(#[\SensitiveParameter] string $newPassword): Greeting
+    {
+        $len = \AllsWeb\NixiEpp\Internal\Validate::length($newPassword);
+        if ($len > 16) {
+            throw NixiEppException::validation('the new password is longer than 16 characters. EPP (RFC 5730) allows 6 to 16, and longer ones need the Login Security extension (RFC 8807), which the .IN Registry does not offer');
+        }
+        if ($len < 6 || preg_match('/[\x00-\x1F\x7F]/', $newPassword) || $newPassword !== trim($newPassword) || str_contains($newPassword, '  ')) {
+            throw NixiEppException::validation('the new password must be 6 to 16 characters, without control characters, spaces at either end or two spaces in a row');
+        }
+        $this->session->close();
+        return $this->session->connect($newPassword);
     }
 
     /** Logs out (when the session is in step) and closes. Never throws; calling it twice is fine. */

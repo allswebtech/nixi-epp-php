@@ -113,17 +113,58 @@ test('session: withSession sends no logout after a desync', function () {
     eq(['login', 'domain:check'], $reg->commands());
 });
 
-test('session: a missing clTRID is accepted on an error result only', function () {
+test('session: an answer without clTRID takes the session out of step, error result or not', function () {
     $reg = registry();
+    foreach ([2001, 1000] as $code) {
+        $c = $reg->client();
+        $c->connect();
+        $reg->clearLog();
+        $reg->steer([['on' => 'domain:check', 'do' => 'no_cltrid', 'code' => $code]]);
+        throwsKind(fn () => $c->domain->check(['a-c.in']), NixiEppException::PROTOCOL, 'no clTRID');
+        eq(false, $c->isConnected(), "out of step after a $code without clTRID");
+        $c->close();
+        eq(['domain:check'], $reg->commands(), 'no logout after it');
+    }
+});
+
+test('session: changePassword logs in with newPW, keeps the session, and later logins use the new password', function () {
+    $reg = new Registry();
     $c = $reg->client();
     $c->connect();
-    $reg->steer([['on' => 'domain:check', 'do' => 'no_cltrid', 'code' => 2001]]);
-    $e = throwsKind(fn () => $c->domain->check(['a-c.in']), NixiEppException::COMMAND, 'EPP 2001');
-    eq(2001, $e->eppCode);
-    ok($c->isConnected(), 'still in step after an error without clTRID');
-    $reg->steer([['on' => 'domain:check', 'do' => 'no_cltrid', 'code' => 1000]]);
-    throwsKind(fn () => $c->domain->check(['a-d.in']), NixiEppException::PROTOCOL, 'no clTRID');
-    eq(false, $c->isConnected());
+    $reg->clearLog();
+    $c->changePassword('New-Secret-22');
+    ok($c->isConnected());
+    $log = $reg->log();
+    eq(['logout', 'login'], array_column($log, 'command'));
+    contains('<newPW>New-Secret-22</newPW>', $log[1]['xml']);
+    eq([], AllsWeb\NixiEpp\Tests\Support\Schema::errors($log[1]['xml']));
+    $c->close();
+    $c->connect();
+    contains('<pw>New-Secret-22</pw>', $reg->log()[3]['xml']);
+    $c->close();
+    throwsKind(fn () => $reg->client(['password' => Registry::PASSWORD])->connect(), NixiEppException::AUTH, 'EPP 2200');
+    throwsKind(fn () => $c->changePassword(str_repeat('x', 17)), NixiEppException::VALIDATION, 'longer than 16');
+    throwsKind(fn () => $c->changePassword('short'), NixiEppException::VALIDATION, '6 to 16');
+});
+
+test('session: the new password never reaches a log or an error', function () {
+    $reg = new Registry();
+    $events = [];
+    $c = $reg->client(['logger' => function (array $e) use (&$events) {
+        $events[] = $e;
+    }]);
+    $c->connect();
+    $reg->steer([['on' => 'login', 'do' => 'echo_secret']]);
+    $e = throwsKind(fn () => $c->changePassword('New-Secret-33'), NixiEppException::COMMAND, 'EPP 2005');
+    notContains('New-Secret-33', $e->getMessage() . implode(' ', $e->reasons));
+    foreach ($events as $ev) {
+        foreach ($ev as $v) {
+            if (is_string($v)) {
+                notContains('New-Secret-33', $v);
+                notContains(Registry::PASSWORD, $v);
+            }
+        }
+    }
 });
 
 test('session: a wrong password is an auth error that warns about lock-out', function () {

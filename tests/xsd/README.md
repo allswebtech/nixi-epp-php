@@ -9,6 +9,9 @@ The tests validate every command the library builds against these schemas.
   [draft-brown-epp-fees-04](https://datatracker.ietf.org/doc/html/draft-brown-epp-fees-04) (section 5.3),
   the version of the Registry Fee Extension the .IN Registry offers. Only the page breaks of the draft
   text were removed; its copyright notice is kept at the top of the file.
+- `idn-1.0.xsd` is the formal syntax of
+  [draft-ietf-eppext-idnmap-02](https://datatracker.ietf.org/doc/html/draft-ietf-eppext-idnmap-02) (section 3.3),
+  the IDN table extension the .IN Registry offers, copied the same way with its license text.
 - `all.xsd` is a test-only wrapper that loads them all.
 
 Copyright (c) IETF Trust and the persons identified as authors of the code. They are redistributed under

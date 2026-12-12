@@ -46,6 +46,39 @@ test('commands: domain check, with and without fees', function () {
     $c->close();
 });
 
+test('commands: domain check sends five names per command and keeps the order asked', function () {
+    [$reg, $c] = flow();
+    $names = [];
+    for ($i = 1; $i <= 12; $i++) {
+        $names[] = "batch-$i.in";
+    }
+    $reg->clearLog();
+    $r = $c->domain->check([...$names, 'BATCH-1.in'], ['fee' => ['command' => 'renew']]);
+    eq(['domain:check', 'domain:check', 'domain:check'], $reg->commands());
+    eq($names, array_map(static fn ($d) => $d->name, $r->domains));
+    eq('9.99', $r->domains[11]->fee?->total);
+    eq(1, $r->domains[0]->fee?->years);
+    eq(sentClTRIDs($reg)[2], $r->clTRID, 'the result carries the last command\'s ids');
+    $c->close();
+});
+
+test('commands: an internationalised domain is created with its IDN table (idn-1.0)', function () {
+    [$reg, $c, $id] = flow();
+    $reg->clearLog();
+    $r = $c->domain->create(['name' => 'xn--h2brj9c.in', 'registrant' => $id, 'contacts' => [], 'idnTable' => 'hi']);
+    eq('xn--h2brj9c.in', $r->name);
+    $xml = $reg->log()[0]['xml'];
+    contains('<idn:table>hi</idn:table>', $xml);
+    if (function_exists('idn_to_utf8')) {
+        contains('<idn:uname>भारत.in</idn:uname>', $xml);
+    } else {
+        notContains('<idn:uname>', $xml);
+    }
+    eq([], AllsWeb\NixiEpp\Tests\Support\Schema::errors($xml));
+    throwsKind(fn () => $c->domain->create(['name' => 'plain.in', 'registrant' => $id, 'contacts' => [], 'idnTable' => 'hi']), NixiEppException::VALIDATION, 'only for an internationalised name');
+    $c->close();
+});
+
 test('commands: domain create, info, renew with curExpDate, dates in UTC', function () {
     [, $c, $id] = flow();
     $c->host->create('ns1.example.net');

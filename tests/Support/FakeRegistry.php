@@ -173,6 +173,10 @@ final class FakeRegistry
                 return self::response(2307, $clTRID, '', '', '', 'Unimplemented extension ' . trim($e->textContent));
             }
         }
+        $newPw = $x->query('/e:epp/e:command/e:login/e:newPW')->item(0);
+        if ($newPw !== null) {
+            $this->pw = $newPw->textContent;
+        }
         $session['loggedIn'] = true;
         return self::response(1000, $clTRID, '<msgQ count="' . count($this->queue) . '" id="' . ($this->queue[0]['id'] ?? '0') . '"/>');
     }

@@ -73,13 +73,13 @@ test('framing: an answer that is not XML is a protocol error', function () {
 });
 
 test('framing: a command over 4 MiB is refused before sending, and the session stays usable', function () {
+    // Validation keeps every public command far below 4 MiB (checks go five names at a time), so
+    // the frame guard is reached through the session directly.
     $c = quickClient();
     registry()->clearLog();
-    $names = [];
-    for ($i = 0; $i < 90000; $i++) {
-        $names[] = 'name-number-' . $i . '-padding-padding.in';
-    }
-    throwsKind(fn () => $c->domain->check($names), NixiEppException::VALIDATION, 'frame limit');
+    $session = (new ReflectionProperty($c, 'session'))->getValue($c);
+    ok($session instanceof AllsWeb\NixiEpp\Internal\Session);
+    throwsKind(fn () => $session->run('domain:info', '<info>' . str_repeat('x', 4194304) . '</info>'), NixiEppException::VALIDATION, 'frame limit');
     ok($c->isConnected());
     eq(true, $c->domain->check(['after-big.in'])->available('after-big.in'));
     $c->close();

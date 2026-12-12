@@ -6,23 +6,35 @@ use AllsWeb\NixiEpp\Internal\Validate;
 use AllsWeb\NixiEpp\NixiEppClient;
 use AllsWeb\NixiEpp\NixiEppException;
 
-test('validation: domain names: LDH, lower-cased, .in zones only', function () {
+test('validation: domain names: LDH, lower-cased, two or three labels ending in .in', function () {
     eq('example.in', Validate::domainName(' Example.IN. '));
     eq('example.co.in', Validate::domainName('example.co.in'));
     eq('xn--h2brj9c.in', Validate::domainName('xn--h2brj9c.in'));
     eq('a-b.firm.in', Validate::domainName('a-b.firm.in'));
-    foreach (['example.com', 'in', '.in', 'exa_mple.in', '-example.in', 'example-.in', 'ex--ample.in', 'www.example.in', 'a.b.co.in',
+    eq('example.newzone.in', Validate::domainName('example.newzone.in'), 'no hard-coded zone list');
+    foreach (['example.com', 'in', '.in', 'exa_mple.in', '-example.in', 'example-.in', 'ex--ample.in', 'a.b.co.in',
         str_repeat('a', 64) . '.in', 'exam ple.in', "ex\nample.in", 'example..in'] as $bad) {
-        throwsKind(fn () => Validate::domainName($bad), NixiEppException::VALIDATION, '', );
+        throwsKind(fn () => Validate::domainName($bad), NixiEppException::VALIDATION);
     }
-    throwsKind(fn () => Validate::domainName('www.example.in'), NixiEppException::VALIDATION, 'not under a zone');
-    throwsKind(fn () => Validate::domainName('भारत.in'), NixiEppException::VALIDATION, 'xn--');
+    throwsKind(fn () => Validate::domainName('a.b.co.in'), NixiEppException::VALIDATION, 'too many labels');
+    throwsKind(fn () => Validate::domainName('example.com'), NixiEppException::VALIDATION, 'not a .in name');
     throwsKind(fn () => Validate::domainName('ab--cd.in'), NixiEppException::VALIDATION, 'not a valid domain name');
     $long = str_repeat(str_repeat('a', 63) . '.', 3) . str_repeat('a', 58) . '.in';
     eq(253, strlen(Validate::hostName($long)));
     throwsKind(fn () => Validate::hostName('a' . $long), NixiEppException::VALIDATION, 'not a valid host name');
-    foreach (NixiEppClient::ZONES as $zone) {
-        eq("example.$zone", Validate::domainName("example.$zone"));
+});
+
+test('validation: internationalised names are converted with ext-intl, or refused with what to do', function () {
+    if (function_exists('idn_to_ascii')) {
+        eq('xn--h2brj9c.in', Validate::domainName('भारत.in'));
+        eq('xn--h2brj9c.co.in', Validate::domainName('भारत.CO.in'));
+        eq('ns1.xn--h2brj9c.in', Validate::hostName('ns1.भारत.in'));
+        eq('भारत.in', Validate::unicode('xn--h2brj9c.in'));
+        throwsKind(fn () => Validate::domainName("a\u{200D}b.in"), NixiEppException::VALIDATION, 'not a valid internationalised');
+    } else {
+        throwsKind(fn () => Validate::domainName('भारत.in'), NixiEppException::VALIDATION, 'install the PHP intl extension');
+        throwsKind(fn () => Validate::hostName('ns1.भारत.in'), NixiEppException::VALIDATION, 'xn--');
+        eq(null, Validate::unicode('xn--h2brj9c.in'));
     }
 });
 
@@ -32,9 +44,10 @@ test('validation: host names may be outside .in', function () {
     throwsKind(fn () => Validate::hostName('ns1.exa mple.com'), NixiEppException::VALIDATION);
 });
 
-test('validation: contact ids are 3 to 16 letters, digits, _ or -', function () {
+test('validation: contact ids are 3 to 16 printable ASCII characters without spaces', function () {
     eq('ABC_123-x', Validate::contactId('ABC_123-x'));
-    foreach (['ab', str_repeat('a', 17), 'a b c', 'a.b.c', 'ab<c', ''] as $bad) {
+    eq('a.b+c', Validate::contactId('a.b+c'));
+    foreach (['ab', str_repeat('a', 17), 'a b c', "ab\tc", 'ünï', ''] as $bad) {
         throwsKind(fn () => Validate::contactId($bad), NixiEppException::VALIDATION, '3 to 16');
     }
 });

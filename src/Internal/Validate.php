@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace AllsWeb\NixiEpp\Internal;
 
-use AllsWeb\NixiEpp\NixiEppClient;
 use AllsWeb\NixiEpp\NixiEppException;
 
 /**
@@ -21,6 +20,12 @@ final class Validate
     private static function fail(string $message): NixiEppException
     {
         return NixiEppException::validation($message);
+    }
+
+    /** ASCII letters to lower case, whatever the locale (other bytes stay as they are). */
+    public static function lower(string $s): string
+    {
+        return strtr($s, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
     }
 
     /** Characters, not bytes, without needing ext-mbstring. */
@@ -54,27 +59,56 @@ final class Validate
         return true;
     }
 
-    /** A name the .IN Registry can hold: label.in or label.<zone>.in, lower case, A-labels for IDNs. */
+    /**
+     * The ASCII (A-label) form of a name. An internationalised name (U-labels) is converted with
+     * PHP's intl extension (UTS #46, IDNA2008 rules) when it is installed; without it, such a
+     * name is refused with what to do.
+     */
+    public static function ascii(string $name, string $raw, string $field): string
+    {
+        if (!preg_match('/[^\x00-\x7F]/', $name)) {
+            return $name;
+        }
+        if (!function_exists('idn_to_ascii')) {
+            throw self::fail("$field \"" . self::clip($raw) . '" has non-ASCII characters: install the PHP intl extension so the library can convert it, or pass its A-label (xn--...) form');
+        }
+        $info = [];
+        $out = idn_to_ascii($name, IDNA_NONTRANSITIONAL_TO_ASCII | IDNA_CHECK_BIDI | IDNA_CHECK_CONTEXTJ | IDNA_USE_STD3_RULES, INTL_IDNA_VARIANT_UTS46, $info);
+        if (!is_string($out) || $out === '' || (is_array($info) && ($info['errors'] ?? 0) !== 0)) {
+            throw self::fail("$field \"" . self::clip($raw) . '" is not a valid internationalised domain name');
+        }
+        return strtolower($out);
+    }
+
+    /** The Unicode (U-label) form of an A-label name, when the intl extension can make it; else null. */
+    public static function unicode(string $ascii): ?string
+    {
+        if (!str_contains($ascii, 'xn--') || !function_exists('idn_to_utf8')) {
+            return null;
+        }
+        $info = [];
+        $out = idn_to_utf8($ascii, IDNA_NONTRANSITIONAL_TO_UNICODE | IDNA_CHECK_BIDI | IDNA_CHECK_CONTEXTJ | IDNA_USE_STD3_RULES, INTL_IDNA_VARIANT_UTS46, $info);
+        return is_string($out) && $out !== '' && (!is_array($info) || ($info['errors'] ?? 0) === 0) ? $out : null;
+    }
+
+    /**
+     * A name the .IN Registry can hold: two or three labels ending in .in (example.in,
+     * example.co.in), lower case, internationalised names in their A-label form.
+     */
     public static function domainName(mixed $v, string $field = 'name'): string
     {
         $raw = self::string($v, $field);
-        $name = rtrim(strtolower(trim($raw)), '.');
-        if (preg_match('/[^\x20-\x7E]/', $name)) {
-            throw self::fail("$field must be in ASCII form: convert an internationalised name to its xn-- form first (for example with idn_to_ascii())");
-        }
+        $name = self::ascii(rtrim(self::lower(trim($raw)), '.'), $raw, $field);
         if (!self::ldhName($name)) {
-            throw self::fail("$field \"" . self::clip($raw) . '" is not a valid domain name (letters, digits and hyphens, labels of 1 to 63 characters, no hyphen at the start or end of a label)');
+            throw self::fail("$field \"" . self::clip($raw) . '" is not a valid domain name (letters, digits and hyphens, labels of 1 to 63 characters, no hyphen at either end, "--" in positions 3 and 4 only for xn--)');
         }
         $labels = explode('.', $name);
         $count = count($labels);
         if ($labels[$count - 1] !== 'in') {
-            throw self::fail("$field \"" . self::clip($raw) . '" is not a .in name');
+            throw self::fail("$field \"" . self::clip($raw) . '" is not a .in name (the .IN Registry runs .in and its zones such as .co.in)');
         }
         if ($count > 3) {
-            throw self::fail("$field \"" . self::clip($raw) . '" has too many labels: register example.in or example.co.in, not a sub-domain');
-        }
-        if ($count === 3 && !in_array($labels[1] . '.in', NixiEppClient::ZONES, true)) {
-            throw self::fail("$field \"" . self::clip($raw) . '" is not under a zone of the .IN Registry: .' . $labels[1] . '.in is not one (see NixiEppClient::ZONES)');
+            throw self::fail("$field \"" . self::clip($raw) . '" has too many labels (a .IN domain is example.in or example.co.in)');
         }
         return $name;
     }
@@ -96,8 +130,8 @@ final class Validate
     public static function hostName(mixed $v, string $field = 'name'): string
     {
         $raw = self::string($v, $field);
-        $name = rtrim(strtolower(trim($raw)), '.');
-        if (preg_match('/[^\x20-\x7E]/', $name) || !self::ldhName($name)) {
+        $name = self::ascii(rtrim(self::lower(trim($raw)), '.'), $raw, $field);
+        if (!self::ldhName($name)) {
             throw self::fail("$field \"" . self::clip($raw) . '" is not a valid host name');
         }
         return $name;
@@ -120,12 +154,12 @@ final class Validate
         return $out;
     }
 
-    /** RFC 5730 clIDType: 3 to 16 characters; letters, digits, "_" and "-". */
+    /** RFC 5730 clIDType: 3 to 16 characters; printable ASCII without spaces. */
     public static function contactId(mixed $v, string $field = 'id'): string
     {
         $id = self::string($v, $field);
-        if (!preg_match('/^[A-Za-z0-9_-]{3,16}$/', $id)) {
-            throw self::fail("$field must be 3 to 16 letters, digits, \"_\" or \"-\"");
+        if (!preg_match('/^[\x21-\x7E]{3,16}$/', $id)) {
+            throw self::fail("$field must be 3 to 16 characters: letters, digits and punctuation, no spaces");
         }
         return $id;
     }

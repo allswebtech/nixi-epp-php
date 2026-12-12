@@ -21,6 +21,7 @@ use AllsWeb\NixiEpp\Result\DomainInfo;
 use AllsWeb\NixiEpp\Result\DomainRenewResult;
 use AllsWeb\NixiEpp\Result\DsData;
 use AllsWeb\NixiEpp\Result\RestoreResult;
+use AllsWeb\NixiEpp\Result\Result;
 use AllsWeb\NixiEpp\Result\SetContactsResult;
 use AllsWeb\NixiEpp\Result\SetLockResult;
 use AllsWeb\NixiEpp\Result\SetNameserversResult;
@@ -38,6 +39,8 @@ final class DomainCommands
     public const CLIENT_STATUSES = ['clientDeleteProhibited', 'clientHold', 'clientRenewProhibited', 'clientTransferProhibited', 'clientUpdateProhibited'];
     /** The status setLock() sets and removes. */
     public const LOCK = 'clientTransferProhibited';
+    /** Names per domain:check command; a longer list is sent as several commands. */
+    public const CHECK_BATCH = 5;
 
     /** @internal */
     public function __construct(private readonly Session $session, private readonly HostCommands $hosts)
@@ -60,7 +63,8 @@ final class DomainCommands
     }
 
     /**
-     * Which names are free to register.
+     * Which names are free to register. Names are sent five per command; the result lists them
+     * in the order asked, and leaves out a name the registry did not answer.
      *
      * @param list<string> $names for example ['example.in', 'example.co.in']
      * @param array{fee?: array{command: string, years?: int, currency?: string}} $options
@@ -78,19 +82,38 @@ final class DomainCommands
             }
             Validate::keys($fee, ['command', 'years', 'currency'], 'options.fee');
             $command = Validate::oneOf($fee['command'] ?? null, ['create', 'renew', 'transfer', 'restore'], 'options.fee.command');
-            $years = $command === 'restore' && !isset($fee['years']) ? null : Validate::years($fee['years'] ?? 1, 'options.fee.years');
+            $years = Validate::years($fee['years'] ?? 1, 'options.fee.years');
             $currency = isset($fee['currency']) ? Validate::currency($fee['currency'], 'options.fee.currency') : null;
             $this->session->requireExtension(Xml::NS_FEE, 'a fee check');
-            $ext = '<fee:check xmlns:fee="' . Xml::NS_FEE . '">';
-            foreach ($names as $n) {
-                $ext .= '<fee:domain>' . Xml::el('fee:name', $n) . ($currency !== null ? Xml::el('fee:currency', $currency) : '')
-                    . Xml::el('fee:command', $command) . ($years !== null ? Xml::el('fee:period', $years, ' unit="y"') : '') . '</fee:domain>';
-            }
-            $ext .= '</fee:check>';
+            $fee = ['command' => $command, 'years' => $years, 'currency' => $currency];
+        } else {
+            $fee = null;
         }
-        $res = $this->session->run('domain:check', '<check>' . self::open('check') . Xml::each('domain:name', $names) . '</domain:check></check>', $ext);
-        $fees = $ext !== '' ? Parse::feeInfos($res->ext(Xml::NS_FEE, 'chkData')) : [];
-        return new DomainCheckResult($res->result(), Parse::checkItems($res->data(self::NS, 'chkData'), self::NS, $fees));
+        $found = [];
+        $last = null;
+        foreach (array_chunk($names, self::CHECK_BATCH) as $chunk) {
+            $ext = '';
+            if ($fee !== null) {
+                $ext = '<fee:check xmlns:fee="' . Xml::NS_FEE . '">';
+                foreach ($chunk as $n) {
+                    $ext .= '<fee:domain>' . Xml::el('fee:name', $n) . ($fee['currency'] !== null ? Xml::el('fee:currency', $fee['currency']) : '')
+                        . Xml::el('fee:command', $fee['command']) . Xml::el('fee:period', $fee['years'], ' unit="y"') . '</fee:domain>';
+                }
+                $ext .= '</fee:check>';
+            }
+            $last = $this->session->run('domain:check', '<check>' . self::open('check') . Xml::each('domain:name', $chunk) . '</domain:check></check>', $ext);
+            $fees = $fee !== null ? Parse::feeInfos($last->ext(Xml::NS_FEE, 'chkData')) : [];
+            foreach (Parse::checkItems($last->data(self::NS, 'chkData'), self::NS, $fees) as $item) {
+                $found[$item->name] = $item;
+            }
+        }
+        $items = [];
+        foreach ($names as $n) {
+            if (isset($found[$n])) {
+                $items[] = $found[$n];
+            }
+        }
+        return new DomainCheckResult($last === null ? new Result(1000, '', null, null) : $last->result(), $items);
     }
 
     /**
@@ -257,13 +280,27 @@ final class DomainCommands
      *
      * @param array{name: string, years?: int, registrant: string, contacts: array{admin?: string, tech?: string, billing?: string},
      *   nameservers?: list<string>, authInfo?: string, dsData?: list<array{keyTag: int, alg: int, digestType: int, digest: string}>,
-     *   fee?: array{amount: string, currency?: string}} $input
-     *        years defaults to 1; authInfo is generated when not given and returned in the result: store it
+     *   fee?: array{amount: string, currency?: string}, idnTable?: string} $input
+     *        years defaults to 1; authInfo is generated when not given and returned in the result: store it;
+     *        idnTable: for an internationalised name, the registry's IDN table (idn-1.0), sent with its Unicode form
      */
     public function create(array $input): DomainCreateResult
     {
-        Validate::keys($input, ['name', 'years', 'registrant', 'contacts', 'nameservers', 'authInfo', 'dsData', 'fee'], 'input');
+        Validate::keys($input, ['name', 'years', 'registrant', 'contacts', 'nameservers', 'authInfo', 'dsData', 'fee', 'idnTable'], 'input');
         $name = Validate::domainName($input['name'] ?? null, 'name');
+        $idn = '';
+        if (isset($input['idnTable'])) {
+            $table = is_string($input['idnTable']) ? trim($input['idnTable']) : '';
+            if (!preg_match('/^[\x21-\x7E]{1,64}$/', $table)) {
+                throw NixiEppException::validation('idnTable must be the name of an IDN table the registry offers, for example "hi"');
+            }
+            if (!str_contains($name, 'xn--')) {
+                throw NixiEppException::validation('idnTable is only for an internationalised name (one with an xn-- label)');
+            }
+            $this->session->requireExtension(Xml::NS_IDN, 'an IDN table');
+            $uname = Validate::unicode($name);
+            $idn = '<idn:data xmlns:idn="' . Xml::NS_IDN . '">' . Xml::el('idn:table', $table) . ($uname !== null ? Xml::el('idn:uname', $uname) : '') . '</idn:data>';
+        }
         $years = Validate::years($input['years'] ?? 1);
         $registrant = Validate::contactId($input['registrant'] ?? null, 'registrant');
         if (!isset($input['contacts'])) {
@@ -286,7 +323,7 @@ final class DomainCommands
             . Xml::el('domain:registrant', $registrant) . $contactXml
             . '<domain:authInfo>' . Xml::el('domain:pw', $authInfo) . '</domain:authInfo></domain:create></create>';
         $ext = ($ds !== [] ? '<secDNS:create xmlns:secDNS="' . Xml::NS_SECDNS . '">' . self::dsXml($ds) . '</secDNS:create>' : '')
-            . self::feeXml('create', $fee);
+            . $idn . self::feeXml('create', $fee);
         $res = $this->session->run('domain:create', $inner, $ext, [$authInfo]);
         $d = $res->data(self::NS, 'creData');
         $crDate = Dates::iso(Xml::text($d, self::NS, 'crDate'));

@@ -22,7 +22,7 @@ final class Session
     /** Object namespaces this library uses. */
     private const OBJECTS = [Xml::NS_DOMAIN, Xml::NS_CONTACT, Xml::NS_HOST];
     /** Extensions this library uses; login asks only for those the greeting offers. */
-    private const EXTENSIONS = [Xml::NS_SECDNS, Xml::NS_RGP, Xml::NS_FEE];
+    private const EXTENSIONS = [Xml::NS_SECDNS, Xml::NS_RGP, Xml::NS_IDN, Xml::NS_FEE];
 
     private ?Transport $transport = null;
     private bool $loggedIn = false;
@@ -31,12 +31,15 @@ final class Session
     private ?Greeting $greeting = null;
     /** @var list<string> */
     private array $extensions = [];
+    /** The login password; changePassword() replaces it after the registry accepted the new one. */
+    private string $password;
     public float $connectMs = 0.0;
     public float $loginMs = 0.0;
     public ?int $loginCode = null;
 
     public function __construct(private readonly Options $o)
     {
+        $this->password = $o->password;
     }
 
     public function clientId(): string
@@ -60,7 +63,8 @@ final class Session
         return $this->transport !== null && $this->loggedIn && $this->inStep;
     }
 
-    public function connect(): Greeting
+    /** @param ?string $newPassword sent as <newPW>: the registry changes the password at this login */
+    public function connect(#[\SensitiveParameter] ?string $newPassword = null): Greeting
     {
         if ($this->isOpen()) {
             throw NixiEppException::config('already connected: call close() before connect()');
@@ -114,7 +118,7 @@ final class Session
             $this->greeting = $greeting;
             $this->connectMs = self::ms($start);
             $this->log(['type' => 'connect', 'host' => $this->o->host, 'port' => $this->o->port, 'ms' => $this->connectMs, 'message' => $greeting->serverId]);
-            $this->login($greeting);
+            $this->login($greeting, $newPassword);
         } catch (\Throwable $e) {
             $this->drop();
             throw $e;
@@ -148,18 +152,19 @@ final class Session
         return $ssl;
     }
 
-    private function login(Greeting $g): void
+    private function login(Greeting $g, #[\SensitiveParameter] ?string $newPassword): void
     {
         $objects = $g->objURIs === [] ? self::OBJECTS : array_values(array_intersect(self::OBJECTS, $g->objURIs));
         $extensions = array_values(array_intersect(self::EXTENSIONS, $g->extURIs));
-        $inner = '<login>' . Xml::el('clID', $this->o->clientId) . Xml::el('pw', $this->o->password)
+        $inner = '<login>' . Xml::el('clID', $this->o->clientId) . Xml::el('pw', $this->password)
+            . ($newPassword !== null ? Xml::el('newPW', $newPassword) : '')
             . '<options><version>1.0</version><lang>en</lang></options><svcs>'
             . Xml::each('objURI', $objects === [] ? self::OBJECTS : $objects)
             . ($extensions !== [] ? '<svcExtension>' . Xml::each('extURI', $extensions) . '</svcExtension>' : '')
             . '</svcs></login>';
         $start = hrtime(true);
         try {
-            $res = $this->run('login', $inner, '', [], true);
+            $res = $this->run('login', $inner, '', $newPassword !== null ? [$newPassword] : [], true);
         } catch (NixiEppException $e) {
             if ($e->kind === NixiEppException::COMMAND && in_array($e->eppCode, [2200, 2201, 2501], true)) {
                 throw new NixiEppException(
@@ -177,6 +182,9 @@ final class Session
         $this->loginMs = self::ms($start);
         $this->loginCode = $res->code;
         $this->loggedIn = true;
+        if ($newPassword !== null) {
+            $this->password = $newPassword;
+        }
         $this->extensions = $extensions;
     }
 
@@ -226,7 +234,7 @@ final class Session
         }
         $clTRID = $this->nextClTRID();
         $xml = Xml::command($inner, $extension, $clTRID);
-        $secrets = [...$this->o->secrets(), ...$secrets];
+        $secrets = [...$this->o->secrets(), $this->password, ...$secrets];
         $start = hrtime(true);
         $raw = null;
         try {
@@ -246,10 +254,9 @@ final class Session
             throw $err;
         }
 
-        // RFC 5730 §2.6: the answer echoes the command's clTRID. Another one belongs to another
-        // command: reading it as this command's result could turn a failed create into a success.
-        // Only an error result may lack it (a registry that could not parse the command cannot echo it).
-        if ($res->clTRID !== $clTRID && !($res->clTRID === null && $res->code >= 2000)) {
+        // RFC 5730 §2.6: the answer echoes the command's clTRID. Another one, or none, cannot be
+        // trusted as this command's answer: reading it so could turn a failed create into a success.
+        if ($res->clTRID !== $clTRID) {
             $this->inStep = false;
             $got = $res->clTRID === null ? 'no clTRID' : 'clTRID "' . Validate::clip($res->clTRID) . '"';
             $err = NixiEppException::protocol("$command: the answer carries $got instead of \"$clTRID\"; the session is out of step and was not used further", $clTRID);
