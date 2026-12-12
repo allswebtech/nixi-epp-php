@@ -55,5 +55,8 @@
     },
     "config": {
         "sort-packages": true
+    },
+    "archive": {
+        "exclude": ["/vendor", "/.phpstan-cache", "/composer.lock"]
     }
 }
