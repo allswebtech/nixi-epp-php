@@ -1,0 +1,212 @@
+<?php
+
+declare(strict_types=1);
+
+use AllsWeb\NixiEpp\NixiEppClient;
+use AllsWeb\NixiEpp\NixiEppException;
+use AllsWeb\NixiEpp\Tests\Support\Registry;
+
+/** clTRIDs of every command logged by the registry. @return list<string> */
+function sentClTRIDs(Registry $reg): array
+{
+    $out = [];
+    foreach ($reg->log() as $entry) {
+        if (preg_match('#<clTRID>([^<]+)</clTRID>#', $entry['xml'], $m)) {
+            $out[] = $m[1];
+        }
+    }
+    return $out;
+}
+
+test('session: every command carries a unique clTRID with the prefix', function () {
+    $reg = registry();
+    $reg->clearLog();
+    $c = $reg->client(['clTRIDPrefix' => 'ACME']);
+    $c->connect();
+    $r = $c->domain->check(['a-one.in']);
+    $c->domain->check(['a-two.in']);
+    $c->close();
+    $ids = sentClTRIDs($reg);
+    eq(4, count($ids));
+    eq(4, count(array_unique($ids)));
+    foreach ($ids as $id) {
+        ok(str_starts_with($id, 'ACME-') && strlen($id) <= 64, "clTRID $id");
+    }
+    eq($ids[1], $r->clTRID);
+    ok(is_string($r->svTRID) && $r->svTRID !== '');
+});
+
+test('session: an answer with another clTRID is refused, the session is out of step, and nothing more is sent (no logout)', function () {
+    $reg = registry();
+    $c = $reg->client();
+    $c->connect();
+    $reg->clearLog();
+    $reg->steer([['on' => 'domain:create', 'do' => 'wrong_cltrid']]);
+    $e = throwsKind(fn () => $c->domain->create(['name' => 'desync.in', 'registrant' => 'OTHER_1']), NixiEppException::PROTOCOL, 'out of step');
+    eq(true, $e->retryable);
+    contains('SOMEONE-ELSE-1', $e->getMessage());
+    eq(false, $c->isConnected());
+    throwsKind(fn () => $c->domain->check(['x-after.in']), NixiEppException::PROTOCOL, 'not sent: the session is out of step');
+    $c->close();
+    $c->close();
+    eq(['domain:create'], $reg->commands(), 'no check and no logout after the desync');
+});
+
+test('session: 2502 (session limit) ends the session: retryable command error, no logout', function () {
+    $reg = registry();
+    $c = $reg->client();
+    $c->connect();
+    $reg->clearLog();
+    $reg->steer([['on' => 'domain:info', 'do' => 'code', 'code' => 2502]]);
+    $e = throwsKind(fn () => $c->domain->info('foreign.in'), NixiEppException::COMMAND, 'EPP 2502');
+    eq(2502, $e->eppCode);
+    eq(true, $e->retryable);
+    eq(false, $c->isConnected());
+    $c->close();
+    eq(['domain:info'], $reg->commands());
+});
+
+test('session: a 2502 at login is a retryable command error, not an auth error', function () {
+    $reg = registry();
+    $reg->steer([['on' => 'login', 'do' => 'code', 'code' => 2502]]);
+    $e = throwsKind(fn () => $reg->client()->connect(), NixiEppException::COMMAND, 'EPP 2502');
+    eq(true, $e->retryable);
+});
+
+test('session: a timeout takes the session out of step; close() sends no logout', function () {
+    $reg = registry();
+    $c = $reg->client(['timeouts' => ['read' => 0.4]]);
+    $c->connect();
+    $reg->clearLog();
+    $reg->steer([['on' => 'host:check', 'do' => 'silent']]);
+    throwsKind(fn () => $c->host->check(['ns1.example.com']), NixiEppException::TIMEOUT);
+    $c->close();
+    eq(['host:check'], $reg->commands());
+});
+
+test('session: after an error result the session stays in step; withSession logs out', function () {
+    $reg = registry();
+    $reg->clearLog();
+    $c = $reg->client();
+    $e = throwsKind(fn () => $c->withSession(fn (NixiEppClient $c) => $c->domain->info('missing-domain.in')), NixiEppException::COMMAND, 'EPP 2303');
+    eq(false, $e->retryable);
+    eq(['login', 'domain:info', 'logout'], $reg->commands());
+});
+
+test('session: withSession logs out when the callback throws its own error, and returns its value', function () {
+    $reg = registry();
+    $reg->clearLog();
+    $c = $reg->client();
+    throwsClass(fn () => $c->withSession(function (NixiEppClient $c) {
+        $c->hello();
+        throw new RuntimeException('app error');
+    }), RuntimeException::class, 'app error');
+    eq(['login', 'hello', 'logout'], $reg->commands());
+    eq('ok', $c->withSession(fn () => 'ok'));
+});
+
+test('session: withSession sends no logout after a desync', function () {
+    $reg = registry();
+    $reg->clearLog();
+    $reg->steer([['on' => 'domain:check', 'do' => 'wrong_cltrid']]);
+    throwsKind(fn () => $reg->client()->withSession(fn (NixiEppClient $c) => $c->domain->check(['a-b.in'])), NixiEppException::PROTOCOL);
+    eq(['login', 'domain:check'], $reg->commands());
+});
+
+test('session: a missing clTRID is accepted on an error result only', function () {
+    $reg = registry();
+    $c = $reg->client();
+    $c->connect();
+    $reg->steer([['on' => 'domain:check', 'do' => 'no_cltrid', 'code' => 2001]]);
+    $e = throwsKind(fn () => $c->domain->check(['a-c.in']), NixiEppException::COMMAND, 'EPP 2001');
+    eq(2001, $e->eppCode);
+    ok($c->isConnected(), 'still in step after an error without clTRID');
+    $reg->steer([['on' => 'domain:check', 'do' => 'no_cltrid', 'code' => 1000]]);
+    throwsKind(fn () => $c->domain->check(['a-d.in']), NixiEppException::PROTOCOL, 'no clTRID');
+    eq(false, $c->isConnected());
+});
+
+test('session: a wrong password is an auth error that warns about lock-out', function () {
+    $reg = registry();
+    $reg->clearLog();
+    $e = throwsKind(fn () => $reg->client(['password' => 'Wrong-Pass1'])->connect(), NixiEppException::AUTH, 'EPP 2200');
+    eq(false, $e->retryable);
+    eq(2200, $e->eppCode);
+    contains('lock the account', $e->getMessage());
+    notContains('Wrong-Pass1', $e->getMessage());
+    eq(['login'], $reg->commands());
+});
+
+test('session: a certificate whose CN is not the clientId is refused at login (auth)', function () {
+    $reg = registry();
+    throwsKind(fn () => $reg->client(['clientId' => 'other_in'])->connect(), NixiEppException::AUTH, 'does not match certificate');
+});
+
+test('session: commands before connect() are config errors and send nothing', function () {
+    $c = registry()->client();
+    throwsKind(fn () => $c->domain->check(['a-e.in']), NixiEppException::CONFIG, 'call connect() first');
+    throwsKind(fn () => $c->hello(), NixiEppException::CONFIG, 'connect()');
+});
+
+test('session: connect() twice is refused while open; after a dead session it reconnects', function () {
+    $reg = registry();
+    $c = $reg->client();
+    $c->connect();
+    throwsKind(fn () => $c->connect(), NixiEppException::CONFIG, 'already connected');
+    $reg->steer([['on' => 'domain:check', 'do' => 'close']]);
+    throwsKind(fn () => $c->domain->check(['a-f.in']), NixiEppException::TRANSPORT);
+    $c->connect();
+    eq(true, $c->domain->check(['a-g.in'])->available('a-g.in'));
+    $c->close();
+});
+
+test('session: login asks only for the extensions the greeting offers and this library uses', function () {
+    $reg = new Registry(['ext' => ['urn:ietf:params:xml:ns:secDNS-1.1', 'urn:ietf:params:xml:ns:launch-1.0']]);
+    $c = $reg->client();
+    $c->connect();
+    $login = $reg->log()[0]['xml'];
+    contains('<extURI>urn:ietf:params:xml:ns:secDNS-1.1</extURI>', $login);
+    notContains('launch-1.0', $login);
+    notContains('fee-0.7', $login);
+    notContains('rgp-1.0', $login);
+    throwsKind(fn () => $c->domain->check(['a-h.in'], ['fee' => ['command' => 'create']]), NixiEppException::VALIDATION, 'did not offer');
+    throwsKind(fn () => $c->domain->restore('a-h.in'), NixiEppException::VALIDATION, 'did not offer');
+    $c->close();
+});
+
+test('session: hello keeps the session and returns the greeting; health reports timings', function () {
+    $reg = registry();
+    $c = $reg->client();
+    $c->connect();
+    eq('nixi EPP Server - test', $c->hello()->serverId);
+    ok($c->isConnected());
+    $h = $c->health();
+    ok($c->isConnected(), 'health on an open session leaves it open');
+    ok($h->helloMs > 0 && $h->loginMs !== null && $h->loginMs > 0 && $h->connectMs !== null);
+    $c->close();
+    $reg->clearLog();
+    $h = $reg->client()->health();
+    eq('nixi EPP Server - test', $h->greeting->serverId);
+    eq(['login', 'hello', 'logout'], $reg->commands(), 'health opened the session, so it closed it');
+});
+
+test('session: a client left open logs out when it is destroyed', function () {
+    $reg = registry();
+    $reg->clearLog();
+    (function () use ($reg) {
+        $c = $reg->client();
+        $c->connect();
+    })();
+    gc_collect_cycles();
+    eq(['login', 'logout'], $reg->commands());
+});
+
+test('session: a logger that throws does not break the session', function () {
+    $reg = registry();
+    $c = $reg->client(['logger' => function () {
+        throw new RuntimeException('logger broke');
+    }]);
+    $c->connect();
+    eq(true, $c->domain->check(['a-i.in'])->available('a-i.in'));
+    $c->close();
+});
