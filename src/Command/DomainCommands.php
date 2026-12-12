@@ -173,7 +173,7 @@ final class DomainCommands
         }
         $clID = Xml::text($d, self::NS, 'clID');
         $pw = Xml::text(Xml::child($d, self::NS, 'authInfo'), self::NS, 'pw');
-        $infoName = strtolower(Xml::text($d, self::NS, 'name') ?? $name);
+        $infoName = Parse::echoedName(Xml::text($d, self::NS, 'name'), $name);
         $idnData = $res->ext(Xml::NS_IDN, 'data');
         $table = Xml::text($idnData, Xml::NS_IDN, 'table');
         return new DomainInfo(
@@ -346,7 +346,7 @@ final class DomainCommands
         $d = $res->data(self::NS, 'creData');
         $crDate = Dates::iso(Xml::text($d, self::NS, 'crDate'));
         $exDate = Dates::iso(Xml::text($d, self::NS, 'exDate'));
-        $created = strtolower(Xml::text($d, self::NS, 'name') ?? $name);
+        $created = Parse::echoedName(Xml::text($d, self::NS, 'name'), $name);
         return new DomainCreateResult(
             $res->result(),
             $created,
@@ -380,7 +380,7 @@ final class DomainCommands
         $res = $this->session->run('domain:renew', $inner, self::feeXml('renew', $fee));
         $d = $res->data(self::NS, 'renData');
         $exDate = Dates::iso(Xml::text($d, self::NS, 'exDate'));
-        $renewed = strtolower(Xml::text($d, self::NS, 'name') ?? $name);
+        $renewed = Parse::echoedName(Xml::text($d, self::NS, 'name'), $name);
         return new DomainRenewResult($res->result(), $renewed, Validate::unicode($renewed), $exDate, Parse::dates(['exDate' => $exDate]), Parse::feeCharged($res, 'renData'));
     }
 
@@ -598,9 +598,19 @@ final class DomainCommands
         if (count($wanted) > 13) {
             throw NixiEppException::validation('nameservers takes at most 13 names');
         }
-        $info = $this->info($name, ['hosts' => 'none']);
-        $added = array_values(array_diff($wanted, $info->nameservers));
-        $removed = array_values(array_diff($info->nameservers, $wanted));
+        // hosts="del": the name servers. With "none" the registry leaves them out (RFC 5731), and
+        // every wanted name would look new (OT&E: 2302 "#31016 - domain - host association already exists").
+        $info = $this->info($name, ['hosts' => 'del']);
+        $have = [];
+        foreach ($info->nameservers as $h) {
+            $have[self::hostKey($h)] = $h;
+        }
+        $want = [];
+        foreach ($wanted as $h) {
+            $want[self::hostKey($h)] = $h;
+        }
+        $added = array_values(array_diff_key($want, $have));
+        $removed = array_values(array_diff_key($have, $want));
         if ($added === [] && $removed === []) {
             return new SetNameserversResult($info, $name, Validate::unicode($name), [], [], []);
         }
@@ -613,6 +623,16 @@ final class DomainCommands
             $changes['rem'] = ['nameservers' => $removed];
         }
         return new SetNameserversResult($this->update($name, $changes), $name, Validate::unicode($name), $added, $removed, $created);
+    }
+
+    /** One form per host name for comparing: lower case, no trailing dot, internationalised as A-label. */
+    private static function hostKey(string $host): string
+    {
+        try {
+            return Validate::hostName($host);
+        } catch (NixiEppException) {
+            return strtolower(rtrim(trim($host), '.'));
+        }
     }
 
     /** Locks (true) or unlocks (false) the domain against transfers with clientTransferProhibited. */

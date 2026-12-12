@@ -20,6 +20,17 @@ use AllsWeb\NixiEpp\Result\TransferData;
 final class Parse
 {
     /**
+     * The object name to report: the one the registry echoed when it is a plain LDH name, else the
+     * one that was asked. The registry has been seen to echo a U-label as UTF-8 read as Latin-1, so
+     * an echoed name is never taken on trust.
+     */
+    public static function echoedName(?string $echoed, string $asked): string
+    {
+        $e = strtolower(rtrim(trim((string) $echoed), '.'));
+        return preg_match('/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/', $e) === 1 && strcasecmp($e, $asked) === 0 ? $e : $asked;
+    }
+
+    /**
      * The <cd> items of a domain or host chkData.
      *
      * @param array<string, FeeInfo> $fees by lower-case name
@@ -176,7 +187,8 @@ final class Parse
         $acDate = Dates::iso(Xml::text($t, $ns, 'acDate'));
         $exDate = Dates::iso(Xml::text($t, $ns, 'exDate'));
         return new TransferData(
-            strtolower(Xml::text($t, $ns, 'name') ?? $fallbackName),
+            // A poll message has no asked name: there the echoed one is all there is.
+            $fallbackName !== '' ? self::echoedName(Xml::text($t, $ns, 'name'), $fallbackName) : strtolower(trim((string) Xml::text($t, $ns, 'name'))),
             Xml::text($t, $ns, 'trStatus'),
             Xml::text($t, $ns, 'reID'),
             $reDate,

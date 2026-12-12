@@ -110,3 +110,12 @@ test('xml: every command the library sends validates against the IETF schemas (a
     ok($checked >= 28, "validated $checked documents");
     eq(true, in_array('logout', array_column($reg->log(), 'command'), true));
 });
+
+test('xml: registry reasons are read from <value><msg> (as the .IN Registry writes them) and from <extValue><reason>', function () {
+    $head = '<?xml version="1.0" encoding="UTF-8"?><epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><result code="2004"><msg>Parameter value range error</msg>';
+    $tail = '</result><trID><clTRID>A-1</clTRID><svTRID>S-1</svTRID></trID></response></epp>';
+    $value = AllsWeb\NixiEpp\Internal\Response::parse($head . '<value><msg>cannot renew example.in - incorrect expiry date: 2028-12-12 08:34:03.790153 vs 2027-12-12 00:00:00</msg></value>' . $tail);
+    eq(['cannot renew example.in - incorrect expiry date: 2028-12-12 08:34:03.790153 vs 2027-12-12 00:00:00'], $value->reasons);
+    $ext = AllsWeb\NixiEpp\Internal\Response::parse($head . '<extValue><value><domain:name xmlns:domain="urn:ietf:params:xml:ns:domain-1.0">example.in</domain:name></value><reason>bad date</reason></extValue>' . $tail);
+    eq(['bad date', 'example.in'], $ext->reasons);
+});

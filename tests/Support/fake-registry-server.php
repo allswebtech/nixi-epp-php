@@ -20,6 +20,7 @@ declare(strict_types=1);
  *   bad_length          announce a length of 2               garbage            answer "not xml"
  *   doctype             answer with a DOCTYPE and an ENTITY  close              close without answering
  *   partial             send half a frame, then wait         echo_secret        answer 2005 quoting the pw it got
+ *   mojibake            answer normally, with an IDN domain:name echoed as its U-label read as Latin-1
  * Every frame received is appended to <state>/log.jsonl as {"command": ..., "xml": ...}.
  */
 
@@ -206,6 +207,12 @@ function answer($conn, string $xml, array &$session, FakeRegistry $registry, str
     }
     try {
         $out = $registry->handle($doc, $session, $clTRID);
+        if ($do === 'mojibake') {
+            $out['xml'] = (string) preg_replace_callback('#<domain:name>(xn--[^<]*)</domain:name>#', static function (array $m) use ($registry): string {
+                $u = (string) ($registry->domains[$m[1]]['uname'] ?? $m[1]);
+                return '<domain:name>' . FakeRegistry::esc(FakeRegistry::mojibake($u)) . '</domain:name>';
+            }, $out['xml']);
+        }
     } catch (Throwable $e) {
         $out = ['xml' => FakeRegistry::response(2400, $clTRID, '', '', '', 'fake registry: ' . $e->getMessage()), 'close' => false];
     }

@@ -8,7 +8,8 @@ namespace AllsWeb\NixiEpp\Tests\Support;
  * The state and the answers of the fake .IN registry. Only ever listens on 127.0.0.1.
  *
  * It follows the answers measured on the .IN Registry's OT&E (12 Dec 2026): errors carry the
- * standard <msg> and the detail in <extValue><reason>; a renew with a stale curExpDate is 2004
+ * standard <msg> and the detail in <value><msg>; info honours hosts="none|del|sub|all" (RFC 5731:
+ * "none" leaves out the name servers); adding a name server the domain has is 2302 "#31016"; a renew with a stale curExpDate is 2004
  * ("cannot renew ... incorrect expiry date"); a renew ends the add grace period; a new domain
  * without name servers is ok + inactive; a delete in add grace purges at once (1000), any other
  * delete is 1001 with pendingDelete and server holds; a documentation address is refused (2306) and
@@ -92,6 +93,17 @@ final class FakeRegistry
             . '</greeting></epp>';
     }
 
+    /** UTF-8 read as Latin-1 and written out as UTF-8 again: how the registry echoes a U-label. */
+    public static function mojibake(string $s): string
+    {
+        $out = '';
+        foreach (str_split($s) as $ch) {
+            $b = ord($ch);
+            $out .= $b < 0x80 ? $ch : chr(0xC0 | ($b >> 6)) . chr(0x80 | ($b & 0x3F));
+        }
+        return $out;
+    }
+
     public static function esc(string $s): string
     {
         return htmlspecialchars($s, ENT_QUOTES | ENT_XML1, 'UTF-8');
@@ -168,9 +180,9 @@ final class FakeRegistry
                 default => self::response(2307, $clTRID),
             };
         } catch (EppFault $f) {
-            // As the registry does: the standard text in <msg>, the detail in <extValue><reason>.
+            // As the registry does: the standard text in <msg>, the detail in <value><msg>.
             $extra = $f->extra !== '' ? $f->extra
-                : ($f->getMessage() !== '' ? '<extValue><value><undef/></value><reason>' . self::esc($f->getMessage()) . '</reason></extValue>' : '');
+                : ($f->getMessage() !== '' ? '<value><msg>' . self::esc($f->getMessage()) . '</msg></value>' : '');
             $xml = self::response($f->eppCode, $clTRID, '', '', $extra);
         }
         return ['xml' => $xml, 'close' => false];
@@ -342,12 +354,15 @@ final class FakeRegistry
                     $contacts .= '<domain:contact type="' . $type . '">' . self::esc($id) . '</domain:contact>';
                 }
             }
+            // RFC 5731 hosts attribute: "all" (default) both, "del" name servers, "sub" subordinate
+            // hosts, "none" neither.
+            $hostsAttr = $x->query('domain:name', $obj)->item(0)?->getAttribute('hosts') ?: 'all';
             $ns = '';
-            foreach ($d['ns'] as $h) {
+            foreach (in_array($hostsAttr, ['all', 'del'], true) ? $d['ns'] : [] as $h) {
                 $ns .= '<domain:hostObj>' . self::esc($h) . '</domain:hostObj>';
             }
             $sub = '';
-            foreach ($this->hosts as $h) {
+            foreach (in_array($hostsAttr, ['all', 'sub'], true) ? $this->hosts : [] as $h) {
                 if (str_ends_with($h['name'], '.' . $name)) {
                     $sub .= '<domain:host>' . self::esc($h['name']) . '</domain:host>';
                 }
@@ -382,11 +397,18 @@ final class FakeRegistry
             if (str_starts_with($name, 'reserved.')) {
                 throw new EppFault(2308, 'registration of domain ' . $name . ' is restricted by policy "Reserved"');
             }
-            // OT&E refused an IDN table under .in (2004 "idn table hin_deva invalid for this tld").
-            // Under .भारत the answer is not measured yet: the fake accepts it.
+            // OT&E: the table "hi" is the registry's hin_deva. Under .in it is refused (2004 "idn table
+            // hin_deva invalid for this tld"); under .भारत it is a table, and a label holding
+            // Devanagari digits (or ASCII) is refused, the U-label quoted garbled. Without the idn
+            // extension a .in name is accepted here (not measured).
             $table = self::text($x, '../e:extension/idn:data/idn:table', $cmd);
+            $uname = self::text($x, '../e:extension/idn:data/idn:uname', $cmd);
+            $regTable = $table === 'hi' ? 'hin_deva' : $table;
             if ($table !== '' && str_ends_with($name, '.in')) {
-                throw new EppFault(2004, "idn table $table invalid for this tld");
+                throw new EppFault(2004, "idn table $regTable invalid for this tld");
+            }
+            if ($table !== '' && !preg_match('/^[\x{0900}-\x{0963}\x{0970}-\x{097F}]+\.भारत$/u', $uname)) {
+                throw new EppFault(2004, 'invalid idn "' . self::mojibake($uname) . '" for table "' . $regTable . '"');
             }
             $registrant = strtolower(self::text($x, 'domain:registrant', $obj));
             if (!isset($this->contacts[$registrant])) {
@@ -412,6 +434,7 @@ final class FakeRegistry
             $d = $this->newDomain($name, $this->clid, $registrant, $now, (int) strtotime("+$years years", $now), self::text($x, 'domain:authInfo/domain:pw', $obj));
             $d['contacts'] = $contacts;
             $d['ns'] = $ns;
+            $d['uname'] = $uname;
             // A name starting "aged-" behaves like a domain past its add grace period.
             $d['rgp'] = str_starts_with($name, 'aged-') ? [] : ['addPeriod'];
             foreach ($x->query('../e:extension/secDNS:create/secDNS:dsData', $cmd) as $ds) {
@@ -483,6 +506,9 @@ final class FakeRegistry
                     if ($op === 'add') {
                         if (!isset($this->hosts[$h])) {
                             throw new EppFault(2308, 'host association mapping references a nonexistent host name');
+                        }
+                        if (in_array($h, $d['ns'], true)) {
+                            throw new EppFault(2302, '#31016 - domain - host association already exists');
                         }
                         $d['ns'][] = $h;
                     } else {

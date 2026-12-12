@@ -392,3 +392,45 @@ test('commands: contact ids come from contactIdPrefix when none is given', funct
     $c->close();
     throwsKind(fn () => $reg->client(['contactIdPrefix' => 'too_long_x']), NixiEppException::CONFIG, 'contactIdPrefix');
 });
+
+test('helpers: setNameservers sends only the real changes when the domain already has name servers (OT&E S06.1)', function () {
+    [$reg, $c, $id] = flow();
+    $c->host->ensure(['ns1.example.net', 'ns2.example.net', 'ns3.example.net']);
+    $c->domain->create(['name' => 'ns-keep.in', 'registrant' => $id, 'contacts' => [], 'nameservers' => ['ns1.example.net', 'ns2.example.net']]);
+    $reg->clearLog();
+    $r = $c->domain->setNameservers('ns-keep.in', ['NS1.Example.NET.', 'ns3.example.net']);
+    eq(['ns3.example.net'], $r->added);
+    eq(['ns2.example.net'], $r->removed);
+    $update = array_values(array_filter($reg->log(), static fn ($e) => $e['command'] === 'domain:update'));
+    eq(1, count($update));
+    $xml = $update[0]['xml'];
+    contains('<domain:add><domain:ns><domain:hostObj>ns3.example.net</domain:hostObj></domain:ns></domain:add>', $xml);
+    contains('<domain:rem><domain:ns><domain:hostObj>ns2.example.net</domain:hostObj></domain:ns></domain:rem>', $xml);
+    notContains('<domain:hostObj>ns1.example.net</domain:hostObj>', $xml, 'a name server already there is not added again');
+    eq(['ns1.example.net', 'ns3.example.net'], $c->domain->info('ns-keep.in')->nameservers);
+    $c->close();
+});
+
+test('commands: adding a name server the domain already has is the registry\'s 2302 #31016', function () {
+    [, $c, $id] = flow();
+    $c->host->ensure(['ns1.example.net']);
+    $c->domain->create(['name' => 'ns-dup.in', 'registrant' => $id, 'contacts' => [], 'nameservers' => ['ns1.example.net']]);
+    $e = throwsKind(fn () => $c->domain->update('ns-dup.in', ['add' => ['nameservers' => ['ns1.example.net']]]), NixiEppException::COMMAND, '#31016 - domain - host association already exists');
+    eq(2302, $e->eppCode);
+    eq(['#31016 - domain - host association already exists'], $e->reasons);
+    $c->close();
+});
+
+test('commands: an echoed name the registry garbled (UTF-8 read as Latin-1) is never trusted', function () {
+    [$reg, $c, $id] = flow();
+    $c->domain->create(['name' => 'xn--11b5bs3a9aj6g.xn--h2brj9c', 'registrant' => $id, 'contacts' => [], 'idnTable' => 'hi']);
+    $reg->steer([['on' => 'domain:info', 'do' => 'mojibake']]);
+    $i = $c->domain->info('xn--11b5bs3a9aj6g.xn--h2brj9c');
+    eq('xn--11b5bs3a9aj6g.xn--h2brj9c', $i->name);
+    eq('परीक्षा.भारत', $i->uname);
+    // A refusal that quotes the garbled U-label is an ordinary command error.
+    $e = throwsKind(fn () => $c->domain->create(['name' => 'xn--11b5bs3a9aj6gwj.xn--h2brj9c', 'registrant' => $id, 'contacts' => [], 'idnTable' => 'hi']), NixiEppException::COMMAND, 'invalid idn');
+    eq(2004, $e->eppCode);
+    contains('à¤', $e->getMessage(), 'the reason is passed on as the registry wrote it');
+    $c->close();
+});
