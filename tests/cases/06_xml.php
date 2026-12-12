@@ -70,21 +70,29 @@ test('xml: every command the library sends validates against the IETF schemas (a
     $c->contact->update($id, ['add' => ['statuses' => ['clientDeleteProhibited']], 'rem' => ['statuses' => ['clientUpdateProhibited']], 'chg' => ['name' => 'Asha R', 'street' => ['1 New Road'], 'city' => 'Mysuru', 'cc' => 'IN', 'voice' => '+91.8212345678', 'email' => 'a@example.in', 'authInfo' => 'New-Contact-Code1']]);
     $c->host->check(['ns1.xsd-a.in', 'ns1.example.net']);
     $c->host->create('ns1.example.net');
-    $c->domain->create(['name' => 'xsd-a.in', 'years' => 2, 'registrant' => $id, 'contacts' => ['admin' => $id, 'tech' => [$id], 'billing' => $id], 'nameservers' => ['ns1.example.net'],
+    $c->domain->create(['name' => 'xsd-a.in', 'years' => 2, 'registrant' => $id, 'contacts' => ['admin' => $id, 'tech' => $id, 'billing' => $id], 'nameservers' => ['ns1.example.net'],
         'dsData' => [['keyTag' => 12345, 'alg' => 13, 'digestType' => 2, 'digest' => str_repeat('AB', 32)]], 'fee' => ['amount' => '19.98', 'currency' => 'USD']]);
     $c->host->create('ns1.xsd-a.in', ['192.0.2.10', '2001:db8::10']);
     $c->host->info('ns1.xsd-a.in');
-    $c->host->update('ns1.xsd-a.in', ['add' => ['addresses' => ['192.0.2.11'], 'statuses' => ['clientDeleteProhibited']], 'rem' => ['addresses' => ['192.0.2.10']]]);
+    $c->host->update('ns1.xsd-a.in', ['add' => ['addrs' => ['192.0.2.11'], 'statuses' => ['clientDeleteProhibited']], 'rem' => ['addrs' => ['192.0.2.10']]]);
+    $c->host->setAddresses('ns1.xsd-a.in', ['192.0.2.12', '2001:db8::10']);
+    $c->host->ensure(['ns1.example.net', 'ns2.example.net']);
     $info = $c->domain->info('xsd-a.in', ['hosts' => 'all']);
     $c->domain->info('foreign.in', ['authInfo' => 'Foreign-Auth1']);
     $c->domain->update('xsd-a.in', ['add' => ['statuses' => ['clientHold'], 'dsData' => [['keyTag' => 2, 'alg' => 8, 'digestType' => 2, 'digest' => str_repeat('CD', 32)]]],
         'rem' => ['statuses' => ['clientHold'], 'dsData' => 'all'], 'chg' => ['authInfo' => 'Another-Code1']]);
     $c->domain->update('xsd-a.in', ['rem' => ['dsData' => [['keyTag' => 2, 'alg' => 8, 'digestType' => 2, 'digest' => str_repeat('CD', 32)]]]]);
-    $c->domain->renew('xsd-a.in', (string) $info->expiryDate, 1, ['fee' => ['amount' => '9.99']]);
+    $c->domain->update('xsd-a.in', ['add' => ['contacts' => [['type' => 'tech', 'id' => $id]]], 'rem' => ['contacts' => [['type' => 'tech', 'id' => $id]]], 'chg' => ['registrant' => $id]]);
+    $c->domain->setNameservers('xsd-a.in', ['ns2.example.net', ['name' => 'ns3.xsd-a.in', 'addrs' => ['192.0.2.30']]]);
+    $c->domain->setLock('xsd-a.in', true);
+    $c->domain->setContacts('xsd-a.in', ['admin' => $id]);
+    $c->domain->resetAuthCode('xsd-a.in');
+    $c->domain->renew('xsd-a.in', (string) $info->date->exDate, 1, ['fee' => ['amount' => '9.99']]);
     $c->domain->transferQuery('incoming.in');
-    $c->domain->transferRequest('foreign.in', 'Foreign-Auth1', 1, ['fee' => ['amount' => '9.99', 'currency' => 'USD']]);
+    $c->domain->transferRequest('foreign.in', ['authInfo' => 'Foreign-Auth1', 'years' => 1, 'fee' => ['amount' => '9.99', 'currency' => 'USD']]);
     $c->domain->transferCancel('foreign.in');
     $c->domain->transferReject('incoming.in');
+    $c->domain->update('xsd-a.in', ['rem' => ['statuses' => ['clientTransferProhibited']]]);
     $c->domain->delete('xsd-a.in');
     $c->domain->restore('xsd-a.in', ['fee' => ['amount' => '30.00']]);
     $c->domain->restoreReport('xsd-a.in', ['preData' => 'ns1.example.net', 'postData' => 'ns1.example.net', 'delTime' => '2026-12-01T10:00:00Z', 'resTime' => '2026-12-02T10:00:00+05:30',

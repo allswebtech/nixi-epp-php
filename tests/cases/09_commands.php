@@ -15,7 +15,7 @@ function flow(): array
     $c = $reg->client();
     $c->connect();
     $id = NixiEppClient::generateContactId('T');
-    $c->contact->create(['id' => $id, 'name' => 'Asha Rao', 'street' => '12 MG Road', 'city' => 'Pune', 'cc' => 'IN', 'voice' => '+91.2012345678', 'email' => 'asha@example.in']);
+    $c->contact->create(['id' => $id, 'name' => 'Asha Rao', 'street' => ['12 MG Road'], 'city' => 'Pune', 'cc' => 'IN', 'voice' => '+91.2012345678', 'email' => 'asha@example.in']);
     return [$reg, $c, $id];
 }
 
@@ -28,6 +28,7 @@ test('commands: domain check, with and without fees', function () {
     eq('Reserved', $r->item('reserved.in')?->reason);
     eq(false, $r->available('foreign.in'));
     eq(null, $r->available('never-asked.in'));
+    eq(3, count($r->domains));
     $f = $c->domain->check(['free.in', 'premium-name.in'], ['fee' => ['command' => 'create', 'years' => 1]]);
     $quote = $f->item('free.in')?->fee;
     ok($quote !== null);
@@ -37,10 +38,11 @@ test('commands: domain check, with and without fees', function () {
     eq('9.99', $quote->total);
     $premium = $f->item('premium-name.in')?->fee;
     eq('150.50', $premium?->total);
-    eq('premium', $premium?->feeClass);
+    eq('premium', $premium?->class);
     eq(2, count($premium?->fees ?? []));
     eq(false, $premium?->fees[1]->refundable);
     eq('P5D', $premium?->fees[0]->gracePeriod);
+    eq('Premium fee', $premium?->fees[1]->description);
     $c->close();
 });
 
@@ -52,40 +54,45 @@ test('commands: domain create, info, renew with curExpDate, dates in UTC', funct
     eq('life.in', $r->name);
     eq(16, strlen($r->authInfo), 'a generated auth code is returned');
     ok((bool) preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/', (string) $r->exDate), (string) $r->exDate);
-    eq(substr((string) $r->exDate, 0, 10), $r->expiryDate);
+    eq(substr((string) $r->exDate, 0, 10), $r->date->exDate);
+    eq(substr((string) $r->crDate, 0, 10), $r->date->crDate);
+    eq(null, $r->fee);
     eq(false, $r->pending);
     $i = $c->domain->info('life.in');
     eq(['ns1.example.net', 'ns2.example.net'], $i->nameservers);
-    eq(['admin' => [$id], 'tech' => [$id]], $i->contacts);
+    eq(['admin' => $id, 'tech' => $id], $i->contacts);
     eq($id, $i->registrant);
     eq('example_in', $i->clID);
+    eq(true, $i->sponsored);
     eq($r->authInfo, $i->authInfo);
     eq(['ok'], $i->statuses);
-    $renewed = $c->domain->renew('life.in', (string) $i->expiryDate, 3);
-    eq((int) substr((string) $i->expiryDate, 0, 4) + 3, (int) substr((string) $renewed->expiryDate, 0, 4));
+    eq(false, $c->domain->info('foreign.in', ['hosts' => 'none'])->sponsored);
+    $renewed = $c->domain->renew('life.in', (string) $i->date->exDate, 3);
+    eq((int) substr((string) $i->date->exDate, 0, 4) + 3, (int) substr((string) $renewed->date->exDate, 0, 4));
     // A retried renew with the old curExpDate is refused by the registry: it cannot charge twice.
-    $e = throwsKind(fn () => $c->domain->renew('life.in', (string) $i->expiryDate, 3), NixiEppException::COMMAND, 'EPP 2306');
+    $e = throwsKind(fn () => $c->domain->renew('life.in', (string) $i->date->exDate, 3), NixiEppException::COMMAND, 'EPP 2306');
     eq(false, $e->retryable);
     $c->close();
 });
 
 test('commands: pending create (1001) and errors with registry reasons', function () {
     [, $c, $id] = flow();
-    eq(true, $c->domain->create(['name' => 'pending-one.in', 'registrant' => $id])->pending);
-    $e = throwsKind(fn () => $c->domain->create(['name' => 'pending-one.in', 'registrant' => $id]), NixiEppException::COMMAND, 'already exists');
+    eq(true, $c->domain->create(['name' => 'pending-one.in', 'registrant' => $id, 'contacts' => []])->pending);
+    $e = throwsKind(fn () => $c->domain->create(['name' => 'pending-one.in', 'registrant' => $id, 'contacts' => []]), NixiEppException::COMMAND, 'already exists');
     eq(2302, $e->eppCode);
     ok($e->clTRID !== null && $e->svTRID !== null);
-    throwsKind(fn () => $c->domain->create(['name' => 'reserved.in', 'registrant' => $id]), NixiEppException::COMMAND, 'restricted by policy');
-    $e = throwsKind(fn () => $c->domain->create(['name' => 'premium-x.in', 'registrant' => $id]), NixiEppException::COMMAND, 'Fee extension');
+    throwsKind(fn () => $c->domain->create(['name' => 'reserved.in', 'registrant' => $id, 'contacts' => []]), NixiEppException::COMMAND, 'restricted by policy');
+    $e = throwsKind(fn () => $c->domain->create(['name' => 'premium-x.in', 'registrant' => $id, 'contacts' => []]), NixiEppException::COMMAND, 'Fee extension');
     eq(2004, $e->eppCode);
-    eq(true, $c->domain->create(['name' => 'premium-x.in', 'registrant' => $id, 'fee' => ['amount' => '150.50', 'currency' => 'USD']])->code === 1000);
+    eq(1000, $c->domain->create(['name' => 'premium-x.in', 'registrant' => $id, 'contacts' => [], 'fee' => ['amount' => '150.50', 'currency' => 'USD']])->code);
+    throwsKind(fn () => $c->domain->create(['name' => 'no-contacts.in', 'registrant' => $id]), NixiEppException::VALIDATION, 'contacts is required');
     $c->close();
 });
 
 test('commands: DNSSEC on create, info and update', function () {
     [, $c, $id] = flow();
     $ds = ['keyTag' => 12345, 'alg' => 13, 'digestType' => 2, 'digest' => strtolower(str_repeat('AB', 32))];
-    $c->domain->create(['name' => 'signed.in', 'registrant' => $id, 'dsData' => [$ds]]);
+    $c->domain->create(['name' => 'signed.in', 'registrant' => $id, 'contacts' => ['tech' => $id], 'dsData' => [$ds]]);
     $i = $c->domain->info('signed.in');
     eq(1, count($i->dsData));
     eq(['keyTag' => 12345, 'alg' => 13, 'digestType' => 2, 'digest' => str_repeat('AB', 32)], $i->dsData[0]->toArray());
@@ -96,12 +103,14 @@ test('commands: DNSSEC on create, info and update', function () {
 
 test('commands: delete, restore and the restore report', function () {
     [, $c, $id] = flow();
-    $c->domain->create(['name' => 'oops.in', 'registrant' => $id]);
-    $c->domain->delete('oops.in');
+    $c->domain->create(['name' => 'oops.in', 'registrant' => $id, 'contacts' => []]);
+    eq('oops.in', $c->domain->delete('oops.in')->name);
     $i = $c->domain->info('oops.in');
     eq(['pendingDelete'], $i->statuses);
     eq(['redemptionPeriod'], $i->rgpStatuses);
-    $c->domain->restore('oops.in');
+    $restored = $c->domain->restore('oops.in');
+    eq('oops.in', $restored->name);
+    eq(null, $restored->fee);
     eq(['pendingRestore'], $c->domain->info('oops.in')->rgpStatuses);
     $c->domain->restoreReport('oops.in', ['preData' => 'before', 'postData' => 'after', 'delTime' => '2026-12-10T10:00:00Z', 'resTime' => '2026-12-11T10:00:00Z', 'resReason' => 'Registrant error', 'statements' => ['The information is true.']]);
     eq([], $c->domain->info('oops.in')->rgpStatuses);
@@ -110,14 +119,16 @@ test('commands: delete, restore and the restore report', function () {
 
 test('commands: transfers: request, query, cancel, approve, reject', function () {
     [, $c] = flow();
-    throwsKind(fn () => $c->domain->transferRequest('foreign.in', 'Wrong-Code1'), NixiEppException::COMMAND, 'EPP 2202');
-    $t = $c->domain->transferRequest('foreign.in', 'Foreign-Auth1');
+    throwsKind(fn () => $c->domain->transferRequest('foreign.in', ['authInfo' => 'Wrong-Code1']), NixiEppException::COMMAND, 'EPP 2202');
+    throwsKind(fn () => $c->domain->transferRequest('foreign.in', []), NixiEppException::VALIDATION, 'authInfo');
+    $t = $c->domain->transferRequest('foreign.in', ['authInfo' => 'Foreign-Auth1']);
     eq(1001, $t->code);
     eq(true, $t->pending);
     eq('pending', $t->trStatus);
     eq('example_in', $t->reID);
     eq('other_in', $t->acID);
-    eq(substr((string) $t->exDate, 0, 10), $t->expiryDate);
+    eq(substr((string) $t->exDate, 0, 10), $t->date->exDate);
+    eq(substr((string) $t->reDate, 0, 10), $t->date->reDate);
     eq('pending', $c->domain->transferQuery('foreign.in')->trStatus);
     eq('clientCancelled', $c->domain->transferCancel('foreign.in')->trStatus);
     eq('clientApproved', $c->domain->transferApprove('incoming.in')->trStatus);
@@ -132,14 +143,14 @@ test('commands: contacts: check, info, update, delete in use', function () {
     $i = $c->contact->info($id);
     eq('Asha Rao', $i->name);
     eq(['12 MG Road'], $i->street);
-    eq('int', $i->postalType);
     eq('+91.2012345678', $i->voice);
     ok($i->authInfo !== null && strlen($i->authInfo) === 16);
-    $c->contact->update($id, ['chg' => ['email' => 'new@example.in', 'street' => ['1 New Road'], 'city' => 'Mumbai', 'cc' => 'IN']]);
+    eq(substr((string) $i->crDate, 0, 10), $i->date->crDate);
+    eq($id, $c->contact->update($id, ['chg' => ['email' => 'new@example.in', 'street' => ['1 New Road'], 'city' => 'Mumbai', 'cc' => 'IN', 'fax' => '']])->id);
     $i = $c->contact->info($id);
     eq('new@example.in', $i->email);
     eq('Mumbai', $i->city);
-    $c->domain->create(['name' => 'uses-contact.in', 'registrant' => $id]);
+    $c->domain->create(['name' => 'uses-contact.in', 'registrant' => $id, 'contacts' => []]);
     throwsKind(fn () => $c->contact->delete($id), NixiEppException::COMMAND, 'EPP 2305');
     throwsKind(fn () => $c->contact->info('NOPE_ID'), NixiEppException::COMMAND, 'EPP 2303');
     $c->close();
@@ -147,14 +158,23 @@ test('commands: contacts: check, info, update, delete in use', function () {
 
 test('commands: hosts: create with glue, info, update, rename, delete', function () {
     [, $c, $id] = flow();
-    $c->domain->create(['name' => 'glue.in', 'registrant' => $id]);
+    $c->domain->create(['name' => 'glue.in', 'registrant' => $id, 'contacts' => []]);
     throwsKind(fn () => $c->host->create('ns1.glue.in'), NixiEppException::COMMAND, 'EPP 2003');
-    eq('ns1.glue.in', $c->host->create('ns1.glue.in', ['192.0.2.1', '2001:DB8::1'])->name);
+    $created = $c->host->create('ns1.glue.in', ['192.0.2.1', '2001:DB8:0:0::1']);
+    eq('ns1.glue.in', $created->name);
+    eq(substr((string) $created->crDate, 0, 10), $created->date->crDate);
     $h = $c->host->info('ns1.glue.in');
-    eq(['192.0.2.1', '2001:db8::1'], $h->addresses);
-    $c->host->update('ns1.glue.in', ['add' => ['addresses' => ['192.0.2.2']], 'rem' => ['addresses' => ['192.0.2.1']], 'chg' => ['name' => 'ns2.glue.in']]);
-    eq(['2001:db8::1', '192.0.2.2'], $c->host->info('ns2.glue.in')->addresses);
+    eq(['192.0.2.1', '2001:db8::1'], $h->addrs);
+    $c->host->update('ns1.glue.in', ['add' => ['addrs' => ['192.0.2.2']], 'rem' => ['addrs' => ['192.0.2.1']], 'chg' => ['name' => 'ns2.glue.in']]);
+    eq(['2001:db8::1', '192.0.2.2'], $c->host->info('ns2.glue.in')->addrs);
     eq(['ns2.glue.in'], $c->domain->info('glue.in')->hosts);
+    $set = $c->host->setAddresses('ns2.glue.in', ['192.0.2.2', '192.0.2.3']);
+    eq(['192.0.2.3'], $set->added);
+    eq(['2001:db8::1'], $set->removed);
+    eq([], $c->host->setAddresses('ns2.glue.in', ['192.0.2.3', '192.0.2.2'])->added);
+    $ensure = $c->host->ensure(['ns2.glue.in', 'ns9.example.org']);
+    eq(['ns9.example.org'], $ensure->created);
+    eq(['ns2.glue.in'], $ensure->existing);
     $c->host->delete('ns2.glue.in');
     eq(true, $c->host->check(['ns2.glue.in'])->available('ns2.glue.in'));
     $c->close();
@@ -167,10 +187,15 @@ test('commands: poll request and ack', function () {
     eq(2, $m->count);
     eq('42', $m->id);
     eq('Transfer requested.', $m->text);
-    ok((bool) preg_match('/Z$/', (string) $m->date));
+    ok((bool) preg_match('/Z$/', (string) $m->qDate));
+    eq(substr((string) $m->qDate, 0, 10), $m->date->qDate);
+    eq('incoming.in', $m->transfer?->name);
+    eq('pending', $m->transfer?->trStatus);
+    eq('other_in', $m->transfer?->reID);
     contains('<domain:trStatus>pending</domain:trStatus>', (string) $m->resData);
     $a = $c->poll->ack((string) $m->id);
     eq(1, $a->count);
+    eq(1000, $a->code);
     $c->poll->ack((string) $c->poll->request()->id);
     $empty = $c->poll->request();
     eq(1300, $empty->code);
@@ -183,8 +208,8 @@ test('commands: poll request and ack', function () {
 test('helpers: setNameservers sets an exact set and creates missing hosts', function () {
     [$reg, $c, $id] = flow();
     $c->host->create('ns1.example.net');
-    $c->domain->create(['name' => 'nsset.in', 'registrant' => $id, 'nameservers' => ['ns1.example.net']]);
-    $r = $c->domain->setNameservers('nsset.in', ['NS2.example.net', ['name' => 'ns1.nsset.in', 'addresses' => ['192.0.2.53']]]);
+    $c->domain->create(['name' => 'nsset.in', 'registrant' => $id, 'contacts' => [], 'nameservers' => ['ns1.example.net']]);
+    $r = $c->domain->setNameservers('nsset.in', ['NS2.example.net', ['name' => 'ns1.nsset.in', 'addrs' => ['192.0.2.53']]]);
     eq(['ns2.example.net', 'ns1.nsset.in'], $r->added);
     eq(['ns1.example.net'], $r->removed);
     eq(['ns2.example.net', 'ns1.nsset.in'], $r->hostsCreated);
@@ -200,7 +225,7 @@ test('helpers: setNameservers sets an exact set and creates missing hosts', func
 
 test('helpers: setLock changes only when needed', function () {
     [$reg, $c, $id] = flow();
-    $c->domain->create(['name' => 'lockme.in', 'registrant' => $id]);
+    $c->domain->create(['name' => 'lockme.in', 'registrant' => $id, 'contacts' => []]);
     $r = $c->domain->setLock('lockme.in', true);
     eq(true, $r->locked);
     eq(true, $r->changed);
@@ -215,23 +240,31 @@ test('helpers: setLock changes only when needed', function () {
 
 test('helpers: getAuthCode and resetAuthCode', function () {
     [, $c, $id] = flow();
-    $created = $c->domain->create(['name' => 'code.in', 'registrant' => $id]);
-    eq($created->authInfo, $c->domain->getAuthCode('code.in')->authCode);
-    eq(null, $c->domain->getAuthCode('foreign.in')->authCode, 'another sponsor: no code');
+    $created = $c->domain->create(['name' => 'code.in', 'registrant' => $id, 'contacts' => []]);
+    $got = $c->domain->getAuthCode('code.in');
+    eq($created->authInfo, $got->authInfo);
+    eq(true, $got->sponsored);
+    $foreign = $c->domain->getAuthCode('foreign.in');
+    eq(null, $foreign->authInfo, 'another sponsor: no code');
+    eq(false, $foreign->sponsored);
     $reset = $c->domain->resetAuthCode('code.in');
-    ok($reset->authCode !== $created->authInfo && strlen((string) $reset->authCode) === 16);
-    eq($reset->authCode, $c->domain->getAuthCode('code.in')->authCode);
-    eq('Chosen-Code-1', $c->domain->resetAuthCode('code.in', 'Chosen-Code-1')->authCode);
-    ob_start();
-    var_dump($reset);
-    notContains((string) $reset->authCode, (string) ob_get_clean());
+    ok($reset->authInfo !== $created->authInfo && strlen($reset->authInfo) === 16);
+    eq($reset->authInfo, $c->domain->getAuthCode('code.in')->authInfo);
+    eq('Chosen-Code-1', $c->domain->resetAuthCode('code.in', 'Chosen-Code-1')->authInfo);
+    foreach ([$reset, $got, $created, $c->domain->info('code.in')] as $object) {
+        ob_start();
+        var_dump($object);
+        $dump = (string) ob_get_clean();
+        notContains($reset->authInfo, $dump);
+        notContains($created->authInfo, $dump);
+    }
     $c->close();
 });
 
 test('helpers: setContacts changes the roles given, in one update', function () {
     [$reg, $c, $id] = flow();
-    $other = NixiEppClient::generateContactId('T');
-    $c->contact->create(['id' => $other, 'name' => 'Ravi Kumar', 'street' => ['5 Park St'], 'city' => 'Kolkata', 'cc' => 'IN', 'voice' => '+91.3312345678', 'email' => 'ravi@example.in']);
+    $other = $c->contact->create(['name' => 'Ravi Kumar', 'street' => ['5 Park St'], 'city' => 'Kolkata', 'cc' => 'IN', 'voice' => '+91.3312345678', 'email' => 'ravi@example.in'])->id;
+    ok((bool) preg_match('/^[A-Z0-9]{12}$/', $other), 'generated id without a prefix');
     $c->domain->create(['name' => 'roles.in', 'registrant' => $id, 'contacts' => ['admin' => $id, 'tech' => $id, 'billing' => $id]]);
     $reg->clearLog();
     $r = $c->domain->setContacts('roles.in', ['registrant' => $other, 'tech' => $other, 'admin' => $id]);
@@ -239,8 +272,19 @@ test('helpers: setContacts changes the roles given, in one update', function () 
     eq(['domain:info', 'domain:update'], $reg->commands());
     $i = $c->domain->info('roles.in');
     eq($other, $i->registrant);
-    eq([$other], $i->contacts['tech'] ?? []);
-    eq([$id], $i->contacts['admin'] ?? []);
+    eq($other, $i->contacts['tech'] ?? null);
+    eq($id, $i->contacts['admin'] ?? null);
     eq([], $c->domain->setContacts('roles.in', ['tech' => $other])->changed);
     $c->close();
+});
+
+test('commands: contact ids come from contactIdPrefix when none is given', function () {
+    $reg = new Registry();
+    $c = $reg->client(['contactIdPrefix' => 'acme']);
+    $c->connect();
+    $r = $c->contact->create(['name' => 'Asha Rao', 'street' => ['12 MG Road'], 'city' => 'Pune', 'cc' => 'IN', 'voice' => '+91.2012345678', 'email' => 'asha@example.in']);
+    ok((bool) preg_match('/^ACME_[A-Z0-9]{10}$/', $r->id), $r->id);
+    eq(false, $c->contact->check([$r->id])->available($r->id));
+    $c->close();
+    throwsKind(fn () => $reg->client(['contactIdPrefix' => 'too_long_x']), NixiEppException::CONFIG, 'contactIdPrefix');
 });

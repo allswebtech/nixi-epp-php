@@ -31,8 +31,9 @@ final class Session
     private ?Greeting $greeting = null;
     /** @var list<string> */
     private array $extensions = [];
-    public ?float $connectMs = null;
-    public ?float $loginMs = null;
+    public float $connectMs = 0.0;
+    public float $loginMs = 0.0;
+    public ?int $loginCode = null;
 
     public function __construct(private readonly Options $o)
     {
@@ -41,6 +42,11 @@ final class Session
     public function clientId(): string
     {
         return $this->o->clientId;
+    }
+
+    public function contactIdPrefix(): string
+    {
+        return $this->o->contactIdPrefix;
     }
 
     public function greeting(): ?Greeting
@@ -65,7 +71,7 @@ final class Session
         $credentials = Credentials::inspect($this->o, time());
         $report = $credentials->report;
         foreach ($report->warnings as $w) {
-            $this->log(['event' => 'warning', 'message' => $w]);
+            $this->log(['type' => 'warning', 'message' => $w]);
         }
         if (!$report->ok()) {
             throw NixiEppException::config('not connecting: ' . implode('; ', $report->problems));
@@ -107,7 +113,7 @@ final class Session
             $greeting = Response::greeting($transport->readFrame($this->o->readTimeout));
             $this->greeting = $greeting;
             $this->connectMs = self::ms($start);
-            $this->log(['event' => 'connect', 'host' => $this->o->host, 'port' => $this->o->port, 'serverId' => $greeting->serverId, 'ms' => $this->connectMs]);
+            $this->log(['type' => 'connect', 'host' => $this->o->host, 'port' => $this->o->port, 'ms' => $this->connectMs, 'message' => $greeting->serverId]);
             $this->login($greeting);
         } catch (\Throwable $e) {
             $this->drop();
@@ -153,7 +159,7 @@ final class Session
             . '</svcs></login>';
         $start = hrtime(true);
         try {
-            $this->run('login', $inner, '', [], true);
+            $res = $this->run('login', $inner, '', [], true);
         } catch (NixiEppException $e) {
             if ($e->kind === NixiEppException::COMMAND && in_array($e->eppCode, [2200, 2201, 2501], true)) {
                 throw new NixiEppException(
@@ -169,6 +175,7 @@ final class Session
             throw $e;
         }
         $this->loginMs = self::ms($start);
+        $this->loginCode = $res->code;
         $this->loggedIn = true;
         $this->extensions = $extensions;
     }
@@ -256,7 +263,7 @@ final class Session
         }
         if ($this->o->logger !== null) {
             $this->log([
-                'event' => 'command',
+                'type' => 'command',
                 'command' => $command,
                 'clTRID' => $clTRID,
                 'svTRID' => $res->svTRID,
@@ -270,7 +277,7 @@ final class Session
             $reasons = array_map(static fn (string $r): string => Mask::text($r, $secrets), $res->reasons);
             $text = $command . ' failed: ' . Mask::text($res->message !== '' ? $res->message : 'error', $secrets)
                 . ($reasons !== [] ? ' (' . implode('; ', $reasons) . ')' : '') . " [EPP {$res->code}]";
-            throw new NixiEppException(NixiEppException::COMMAND, $text, NixiEppException::commandRetryable($res->code), $res->code, $clTRID, $res->svTRID, $reasons);
+            throw new NixiEppException(NixiEppException::COMMAND, $text, NixiEppException::isRetryableEppCode($res->code), $res->code, $clTRID, $res->svTRID, $reasons);
         }
         return $res;
     }
@@ -282,7 +289,7 @@ final class Session
             return;
         }
         $this->log([
-            'event' => 'error',
+            'type' => 'error',
             'command' => $command,
             'clTRID' => $clTRID,
             'kind' => $e->kind,
@@ -303,15 +310,22 @@ final class Session
             throw NixiEppException::protocol('hello not sent: the session is out of step; call connect() again');
         }
         $start = hrtime(true);
+        $raw = null;
         try {
             $this->transport->writeFrame(Xml::hello(), $this->o->readTimeout);
-            $greeting = Response::greeting($this->transport->readFrame($this->o->readTimeout));
+            $raw = $this->transport->readFrame($this->o->readTimeout);
+            $greeting = Response::greeting($raw);
         } catch (\Throwable $e) {
             $this->inStep = false;
+            if ($e instanceof NixiEppException) {
+                $this->log(['type' => 'error', 'command' => 'hello', 'kind' => $e->kind, 'message' => $e->getMessage(), 'ms' => self::ms($start)]);
+            }
             throw $e;
         }
         $this->greeting = $greeting;
-        $this->log(['event' => 'hello', 'ms' => self::ms($start)]);
+        if ($this->o->logger !== null) {
+            $this->log(['type' => 'command', 'command' => 'hello', 'ms' => self::ms($start), 'request' => Xml::hello(), 'response' => Mask::xml($raw)]);
+        }
         return $greeting;
     }
 
@@ -331,7 +345,7 @@ final class Session
             }
         }
         $this->drop();
-        $this->log(['event' => 'close', 'loggedOut' => $loggedOut]);
+        $this->log(['type' => 'close', 'message' => $loggedOut ? 'logged out and closed' : 'closed without logout']);
     }
 
     /** Closes the connection without sending anything. */

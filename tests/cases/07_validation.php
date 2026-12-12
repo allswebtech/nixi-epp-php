@@ -85,10 +85,13 @@ test('validation: the auth code generator is secure, varied and valid', function
 
 test('validation: contact id generator', function () {
     $id = NixiEppClient::generateContactId('acme');
-    ok((bool) preg_match('/^ACME_[A-Z0-9]{11}$/', $id), $id);
+    ok((bool) preg_match('/^ACME_[A-Z0-9]{10}$/', $id), $id);
     eq($id, Validate::contactId($id));
     ok(NixiEppClient::generateContactId('acme') !== $id);
+    eq(16, strlen(NixiEppClient::generateContactId('ABCDEFGH')));
+    ok((bool) preg_match('/^[A-Z0-9]{12}$/', NixiEppClient::generateContactId()));
     throwsKind(fn () => NixiEppClient::generateContactId('too-long-prefix'), NixiEppException::VALIDATION, 'prefix');
+    throwsKind(fn () => NixiEppClient::generateContactId('a_b'), NixiEppException::VALIDATION, 'prefix');
 });
 
 test('validation: dates must be real calendar days; ISO date-times give their UTC day', function () {

@@ -257,10 +257,21 @@ final class Validate
     public static function ip(mixed $v, string $field): string
     {
         $ip = strtolower(trim(self::string($v, $field)));
-        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+        $packed = filter_var($ip, FILTER_VALIDATE_IP) === false ? false : @inet_pton($ip);
+        $canonical = $packed === false ? false : inet_ntop($packed);
+        if ($canonical === false) {
             throw self::fail("$field \"" . self::clip($ip) . '" is not an IPv4 or IPv6 address');
         }
-        return $ip;
+        // One written form per address (2001:DB8:0::1 and 2001:db8::1 are the same).
+        return $canonical;
+    }
+
+    /** The one written form of an address the registry returns (never throws). */
+    public static function canonicalIp(string $ip): string
+    {
+        $packed = @inet_pton(trim($ip));
+        $out = $packed === false ? false : inet_ntop($packed);
+        return $out === false ? strtolower(trim($ip)) : $out;
     }
 
     /** @return list<string> */

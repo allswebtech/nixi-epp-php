@@ -11,7 +11,7 @@ final class TransferResult extends Result
      * @param ?string $trStatus pending, clientApproved, clientCancelled, clientRejected, serverApproved or serverCancelled
      * @param ?string $reID the registrar that asked for the transfer
      * @param ?string $acID the registrar that must act on it
-     * @param ?string $expiryDate YYYY-MM-DD (UTC day of exDate)
+     * @param ?FeeCharged $fee what the registry charged, when sent with a fee
      */
     public function __construct(
         Result $r,
@@ -22,7 +22,8 @@ final class TransferResult extends Result
         public readonly ?string $acID,
         public readonly ?string $acDate,
         public readonly ?string $exDate,
-        public readonly ?string $expiryDate,
+        public readonly Dates $date,
+        public readonly ?FeeCharged $fee,
     ) {
         parent::__construct($r->code, $r->message, $r->clTRID, $r->svTRID);
     }

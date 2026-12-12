@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace AllsWeb\NixiEpp\Result;
 
 /** The answer to domain setLock(). */
-final class LockUpdate extends Result
+final class SetLockResult extends Result
 {
     /**
      * @param bool $locked whether clientTransferProhibited is set now

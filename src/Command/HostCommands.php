@@ -10,10 +10,12 @@ use AllsWeb\NixiEpp\Internal\Session;
 use AllsWeb\NixiEpp\Internal\Validate;
 use AllsWeb\NixiEpp\Internal\Xml;
 use AllsWeb\NixiEpp\NixiEppException;
-use AllsWeb\NixiEpp\Result\CheckResult;
+use AllsWeb\NixiEpp\Result\HostActionResult;
+use AllsWeb\NixiEpp\Result\HostCheckResult;
 use AllsWeb\NixiEpp\Result\HostCreateResult;
+use AllsWeb\NixiEpp\Result\HostEnsureResult;
 use AllsWeb\NixiEpp\Result\HostInfo;
-use AllsWeb\NixiEpp\Result\Result;
+use AllsWeb\NixiEpp\Result\SetAddressesResult;
 
 /** Host (name server) commands (RFC 5732). Use it as $client->host. */
 final class HostCommands
@@ -32,11 +34,11 @@ final class HostCommands
         return '<host:' . $element . ' xmlns:host="' . self::NS . '">';
     }
 
-    /** @param list<string> $addresses */
-    private static function addrs(array $addresses): string
+    /** @param list<string> $addrs */
+    private static function addrs(array $addrs): string
     {
         $xml = '';
-        foreach ($addresses as $ip) {
+        foreach ($addrs as $ip) {
             $xml .= Xml::el('host:addr', $ip, ' ip="' . (str_contains($ip, ':') ? 'v6' : 'v4') . '"');
         }
         return $xml;
@@ -47,11 +49,11 @@ final class HostCommands
      *
      * @param list<string> $names
      */
-    public function check(array $names): CheckResult
+    public function check(array $names): HostCheckResult
     {
         $names = Validate::hostNames($names, 'names', false, 100);
         $res = $this->session->run('host:check', '<check>' . self::open('check') . Xml::each('host:name', $names) . '</host:check></check>');
-        return new CheckResult($res->result(), Parse::checkItems($res->data(self::NS, 'chkData'), self::NS, 'name'));
+        return new HostCheckResult($res->result(), Parse::checkItems($res->data(self::NS, 'chkData'), self::NS));
     }
 
     public function info(string $name): HostInfo
@@ -59,40 +61,46 @@ final class HostCommands
         $name = Validate::hostName($name);
         $res = $this->session->run('host:info', '<info>' . self::open('info') . Xml::el('host:name', $name) . '</host:info></info>');
         $d = $res->data(self::NS, 'infData');
+        $dates = [];
+        foreach (['crDate', 'upDate', 'trDate'] as $k) {
+            $dates[$k] = Dates::iso(Xml::text($d, self::NS, $k));
+        }
         return new HostInfo(
             $res->result(),
             strtolower(Xml::text($d, self::NS, 'name') ?? $name),
             Xml::text($d, self::NS, 'roid'),
             Parse::statuses($d, self::NS),
-            array_map('strtolower', Xml::texts($d, self::NS, 'addr')),
+            array_map([Validate::class, 'canonicalIp'], Xml::texts($d, self::NS, 'addr')),
             Xml::text($d, self::NS, 'clID'),
             Xml::text($d, self::NS, 'crID'),
-            Dates::iso(Xml::text($d, self::NS, 'crDate')),
             Xml::text($d, self::NS, 'upID'),
-            Dates::iso(Xml::text($d, self::NS, 'upDate')),
-            Dates::iso(Xml::text($d, self::NS, 'trDate')),
+            $dates['crDate'],
+            $dates['upDate'],
+            $dates['trDate'],
+            Parse::dates($dates),
         );
     }
 
     /**
-     * Creates a host object. A host below a domain of this registry (ns1.example.in) needs its
-     * IP addresses (glue); a host elsewhere (ns1.example.com) takes none.
+     * Creates a host object. A host below a .in domain (ns1.example.in) needs its IP addresses
+     * (glue); a host elsewhere (ns1.example.com) takes none.
      *
-     * @param list<string> $addresses IPv4 and IPv6
+     * @param list<string> $addrs IPv4 and IPv6
      */
-    public function create(string $name, array $addresses = []): HostCreateResult
+    public function create(string $name, array $addrs = []): HostCreateResult
     {
         $name = Validate::hostName($name);
-        $ips = Validate::ips($addresses, 'addresses');
+        $ips = Validate::ips($addrs, 'addrs');
         $res = $this->session->run('host:create', '<create>' . self::open('create') . Xml::el('host:name', $name) . self::addrs($ips) . '</host:create></create>');
         $d = $res->data(self::NS, 'creData');
-        return new HostCreateResult($res->result(), strtolower(Xml::text($d, self::NS, 'name') ?? $name), Dates::iso(Xml::text($d, self::NS, 'crDate')));
+        $crDate = Dates::iso(Xml::text($d, self::NS, 'crDate'));
+        return new HostCreateResult($res->result(), strtolower(Xml::text($d, self::NS, 'name') ?? $name), $crDate, Parse::dates(['crDate' => $crDate]));
     }
 
     /**
-     * @param array{add?: array{addresses?: list<string>, statuses?: list<string>}, rem?: array{addresses?: list<string>, statuses?: list<string>}, chg?: array{name?: string}} $changes
+     * @param array{add?: array{addrs?: list<string>, statuses?: list<string>}, rem?: array{addrs?: list<string>, statuses?: list<string>}, chg?: array{name?: string}} $changes
      */
-    public function update(string $name, array $changes): Result
+    public function update(string $name, array $changes): HostActionResult
     {
         $name = Validate::hostName($name);
         Validate::keys($changes, ['add', 'rem', 'chg'], 'changes');
@@ -105,8 +113,8 @@ final class HostCommands
             if (!is_array($c)) {
                 throw NixiEppException::validation("changes.$op must be an array");
             }
-            Validate::keys($c, ['addresses', 'statuses'], "changes.$op");
-            $part = self::addrs(isset($c['addresses']) ? Validate::ips($c['addresses'], "changes.$op.addresses") : []);
+            Validate::keys($c, ['addrs', 'statuses'], "changes.$op");
+            $part = self::addrs(isset($c['addrs']) ? Validate::ips($c['addrs'], "changes.$op.addrs") : []);
             foreach (isset($c['statuses']) ? Validate::statuses($c['statuses'], "changes.$op.statuses", self::CLIENT_STATUSES) : [] as $s) {
                 $part .= '<host:status s="' . Xml::esc($s) . '"/>';
             }
@@ -127,12 +135,82 @@ final class HostCommands
         if ($xml === '') {
             throw NixiEppException::validation('changes holds nothing to change');
         }
-        return $this->session->run('host:update', '<update>' . self::open('update') . Xml::el('host:name', $name) . $xml . '</host:update></update>')->result();
+        return new HostActionResult($this->session->run('host:update', '<update>' . self::open('update') . Xml::el('host:name', $name) . $xml . '</host:update></update>')->result(), $name);
     }
 
-    public function delete(string $name): Result
+    public function delete(string $name): HostActionResult
     {
         $name = Validate::hostName($name);
-        return $this->session->run('host:delete', '<delete>' . self::open('delete') . Xml::el('host:name', $name) . '</host:delete></delete>')->result();
+        return new HostActionResult($this->session->run('host:delete', '<delete>' . self::open('delete') . Xml::el('host:name', $name) . '</host:delete></delete>')->result(), $name);
+    }
+
+    // ── Helpers ───────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Makes sure these host objects exist: one check, then a create (without addresses) for each
+     * missing one. A host below a .in domain needs addresses: create it with create() instead.
+     *
+     * @param list<string> $names
+     */
+    public function ensure(array $names): HostEnsureResult
+    {
+        return $this->ensureWith(Validate::hostNames($names, 'names', false, 50), []);
+    }
+
+    /**
+     * @internal ensure() with addresses for some names (used by domain setNameservers())
+     * @param list<string> $names already validated
+     * @param array<string, list<string>> $addrs by host name
+     */
+    public function ensureWith(array $names, array $addrs): HostEnsureResult
+    {
+        $check = $this->check($names);
+        $last = $check;
+        $created = [];
+        $existing = [];
+        foreach ($names as $name) {
+            $available = $check->available($name);
+            if ($available === false) {
+                $existing[] = $name;
+                continue;
+            }
+            try {
+                $last = $this->create($name, $addrs[$name] ?? []);
+                $created[] = $name;
+            } catch (NixiEppException $e) {
+                // A name the check did not answer: "object exists" means it was there.
+                if ($available === null && $e->eppCode === 2302) {
+                    $existing[] = $name;
+                    continue;
+                }
+                throw $e;
+            }
+        }
+        return new HostEnsureResult($last, $created, $existing);
+    }
+
+    /**
+     * Sets the host's addresses to exactly this list: one info, then one update when something changes.
+     *
+     * @param list<string> $addrs IPv4 and IPv6
+     */
+    public function setAddresses(string $name, array $addrs): SetAddressesResult
+    {
+        $name = Validate::hostName($name);
+        $wanted = Validate::ips($addrs, 'addrs');
+        $info = $this->info($name);
+        $added = array_values(array_diff($wanted, $info->addrs));
+        $removed = array_values(array_diff($info->addrs, $wanted));
+        if ($added === [] && $removed === []) {
+            return new SetAddressesResult($info, $name, [], []);
+        }
+        $changes = [];
+        if ($added !== []) {
+            $changes['add'] = ['addrs' => $added];
+        }
+        if ($removed !== []) {
+            $changes['rem'] = ['addrs' => $removed];
+        }
+        return new SetAddressesResult($this->update($name, $changes), $name, $added, $removed);
     }
 }

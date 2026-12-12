@@ -51,7 +51,7 @@ final class NixiEppException extends \RuntimeException
     }
 
     /** RFC 5730 §3: only 2400 (command failed) and 2500–2502 (session ended by the server) can pass on a retry. */
-    public static function commandRetryable(int $code): bool
+    public static function isRetryableEppCode(int $code): bool
     {
         return $code === 2400 || ($code >= 2500 && $code <= 2502);
     }

@@ -42,7 +42,7 @@ test('session: an answer with another clTRID is refused, the session is out of s
     $c->connect();
     $reg->clearLog();
     $reg->steer([['on' => 'domain:create', 'do' => 'wrong_cltrid']]);
-    $e = throwsKind(fn () => $c->domain->create(['name' => 'desync.in', 'registrant' => 'OTHER_1']), NixiEppException::PROTOCOL, 'out of step');
+    $e = throwsKind(fn () => $c->domain->create(['name' => 'desync.in', 'registrant' => 'OTHER_1', 'contacts' => []]), NixiEppException::PROTOCOL, 'out of step');
     eq(true, $e->retryable);
     contains('SOMEONE-ELSE-1', $e->getMessage());
     eq(false, $c->isConnected());
@@ -182,11 +182,13 @@ test('session: hello keeps the session and returns the greeting; health reports 
     ok($c->isConnected());
     $h = $c->health();
     ok($c->isConnected(), 'health on an open session leaves it open');
-    ok($h->helloMs > 0 && $h->loginMs !== null && $h->loginMs > 0 && $h->connectMs !== null);
+    ok($h->helloMs > 0 && $h->loginMs > 0 && $h->connectMs > 0 && $h->totalMs >= $h->helloMs);
+    eq(null, $h->loginCode, 'the session was already open');
     $c->close();
     $reg->clearLog();
     $h = $reg->client()->health();
     eq('nixi EPP Server - test', $h->greeting->serverId);
+    eq(1000, $h->loginCode);
     eq(['login', 'hello', 'logout'], $reg->commands(), 'health opened the session, so it closed it');
 });
 

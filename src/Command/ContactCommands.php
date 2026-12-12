@@ -11,10 +11,10 @@ use AllsWeb\NixiEpp\Internal\Validate;
 use AllsWeb\NixiEpp\Internal\Xml;
 use AllsWeb\NixiEpp\NixiEppClient;
 use AllsWeb\NixiEpp\NixiEppException;
-use AllsWeb\NixiEpp\Result\CheckResult;
+use AllsWeb\NixiEpp\Result\ContactActionResult;
+use AllsWeb\NixiEpp\Result\ContactCheckResult;
 use AllsWeb\NixiEpp\Result\ContactCreateResult;
 use AllsWeb\NixiEpp\Result\ContactInfo;
-use AllsWeb\NixiEpp\Result\Result;
 
 /**
  * Contact commands (RFC 5733). Use it as $client->contact.
@@ -42,11 +42,11 @@ final class ContactCommands
     /**
      * @param list<string> $ids
      */
-    public function check(array $ids): CheckResult
+    public function check(array $ids): ContactCheckResult
     {
         $ids = Validate::contactIds($ids);
         $res = $this->session->run('contact:check', '<check>' . self::open('check') . Xml::each('contact:id', $ids) . '</contact:check></check>');
-        return new CheckResult($res->result(), Parse::checkItems($res->data(self::NS, 'chkData'), self::NS, 'id'));
+        return new ContactCheckResult($res->result(), Parse::contactItems($res->data(self::NS, 'chkData')));
     }
 
     /** @param array{authInfo?: string} $options authInfo: to see a contact another registrar sponsors */
@@ -71,12 +71,15 @@ final class ContactCommands
         }
         $addr = Xml::child($postal, self::NS, 'addr');
         $pw = Xml::text(Xml::child($d, self::NS, 'authInfo'), self::NS, 'pw');
+        $dates = [];
+        foreach (['crDate', 'upDate', 'trDate'] as $k) {
+            $dates[$k] = Dates::iso(Xml::text($d, self::NS, $k));
+        }
         return new ContactInfo(
             $res->result(),
             Xml::text($d, self::NS, 'id') ?? $id,
             Xml::text($d, self::NS, 'roid'),
             Parse::statuses($d, self::NS),
-            Xml::attr($postal, 'type'),
             Xml::text($postal, self::NS, 'name'),
             Xml::text($postal, self::NS, 'org'),
             Xml::texts($addr, self::NS, 'street'),
@@ -89,10 +92,11 @@ final class ContactCommands
             Xml::text($d, self::NS, 'email'),
             Xml::text($d, self::NS, 'clID'),
             Xml::text($d, self::NS, 'crID'),
-            Dates::iso(Xml::text($d, self::NS, 'crDate')),
             Xml::text($d, self::NS, 'upID'),
-            Dates::iso(Xml::text($d, self::NS, 'upDate')),
-            Dates::iso(Xml::text($d, self::NS, 'trDate')),
+            $dates['crDate'],
+            $dates['upDate'],
+            $dates['trDate'],
+            Parse::dates($dates),
             $pw === '' ? null : $pw,
         );
     }
@@ -135,14 +139,15 @@ final class ContactCommands
     /**
      * Creates a contact.
      *
-     * @param array{id: string, name: string, org?: string, street: string|list<string>, city: string, sp?: string,
+     * @param array{id?: string, name: string, org?: string, street: list<string>, city: string, sp?: string,
      *   pc?: string, cc: string, voice: string, fax?: string, email: string, authInfo?: string} $contact
-     *        voice and fax in the form +CC.NUMBER; cc is a two-letter country code; authInfo is generated when not given
+     *        voice and fax in the form +CC.NUMBER; cc is a two-letter country code; id is generated from the
+     *        client's contactIdPrefix and authInfo is generated, when not given
      */
     public function create(array $contact): ContactCreateResult
     {
         Validate::keys($contact, ['id', ...self::FIELDS], 'contact');
-        $id = Validate::contactId($contact['id'] ?? null);
+        $id = isset($contact['id']) ? Validate::contactId($contact['id']) : NixiEppClient::generateContactId($this->session->contactIdPrefix());
         $authInfo = isset($contact['authInfo']) ? Validate::authCode($contact['authInfo']) : NixiEppClient::generateAuthCode();
         $inner = '<create>' . self::open('create') . Xml::el('contact:id', $id)
             . '<contact:postalInfo type="int">' . Xml::el('contact:name', Validate::postal($contact['name'] ?? null, 'name'))
@@ -154,16 +159,18 @@ final class ContactCommands
             . '<contact:authInfo>' . Xml::el('contact:pw', $authInfo) . '</contact:authInfo></contact:create></create>';
         $res = $this->session->run('contact:create', $inner, '', [$authInfo]);
         $d = $res->data(self::NS, 'creData');
-        return new ContactCreateResult($res->result(), Xml::text($d, self::NS, 'id') ?? $id, Dates::iso(Xml::text($d, self::NS, 'crDate')), $authInfo);
+        $crDate = Dates::iso(Xml::text($d, self::NS, 'crDate'));
+        return new ContactCreateResult($res->result(), Xml::text($d, self::NS, 'id') ?? $id, $crDate, Parse::dates(['crDate' => $crDate]), $authInfo);
     }
 
     /**
      * Changes a contact.
      *
      * @param array{add?: array{statuses?: list<string>}, rem?: array{statuses?: list<string>}, chg?: array<string, mixed>} $changes
-     *        chg takes name, org, street, city, sp, pc, cc, voice, fax, email, authInfo; an address change needs street, city and cc together
+     *        chg takes name, org, street, city, sp, pc, cc, voice, fax, email, authInfo: only the fields given change,
+     *        fax '' clears the fax, and an address change needs street, city and cc together
      */
-    public function update(string $id, array $changes): Result
+    public function update(string $id, array $changes): ContactActionResult
     {
         $id = Validate::contactId($id);
         Validate::keys($changes, ['add', 'rem', 'chg'], 'changes');
@@ -207,7 +214,7 @@ final class ContactCommands
                 $chg .= Xml::el('contact:voice', Validate::phone($c['voice'], 'changes.chg.voice'));
             }
             if (isset($c['fax'])) {
-                $chg .= Xml::el('contact:fax', Validate::phone($c['fax'], 'changes.chg.fax'));
+                $chg .= $c['fax'] === '' ? '<contact:fax/>' : Xml::el('contact:fax', Validate::phone($c['fax'], 'changes.chg.fax'));
             }
             if (isset($c['email'])) {
                 $chg .= Xml::el('contact:email', Validate::email($c['email'], 'changes.chg.email'));
@@ -224,12 +231,12 @@ final class ContactCommands
         if ($xml === '') {
             throw NixiEppException::validation('changes holds nothing to change');
         }
-        return $this->session->run('contact:update', '<update>' . self::open('update') . Xml::el('contact:id', $id) . $xml . '</contact:update></update>', '', $secrets)->result();
+        return new ContactActionResult($this->session->run('contact:update', '<update>' . self::open('update') . Xml::el('contact:id', $id) . $xml . '</contact:update></update>', '', $secrets)->result(), $id);
     }
 
-    public function delete(string $id): Result
+    public function delete(string $id): ContactActionResult
     {
         $id = Validate::contactId($id);
-        return $this->session->run('contact:delete', '<delete>' . self::open('delete') . Xml::el('contact:id', $id) . '</contact:delete></delete>')->result();
+        return new ContactActionResult($this->session->run('contact:delete', '<delete>' . self::open('delete') . Xml::el('contact:id', $id) . '</contact:delete></delete>')->result(), $id);
     }
 }

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace AllsWeb\NixiEpp\Result;
 
 /** The answer to domain setNameservers(). Code and ids are those of the last command sent. */
-final class NameserverUpdate extends Result
+final class SetNameserversResult extends Result
 {
     /**
      * @param list<string> $added name servers added to the domain

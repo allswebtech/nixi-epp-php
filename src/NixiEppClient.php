@@ -11,7 +11,7 @@ use AllsWeb\NixiEpp\Command\PollCommands;
 use AllsWeb\NixiEpp\Internal\Credentials;
 use AllsWeb\NixiEpp\Internal\Options;
 use AllsWeb\NixiEpp\Internal\Session;
-use AllsWeb\NixiEpp\Result\Health;
+use AllsWeb\NixiEpp\Result\HealthReport;
 
 /**
  * EPP client for the .IN Registry (NIXI), whose EPP platform Tucows Registry Services operates.
@@ -72,9 +72,10 @@ final class NixiEppClient
      * @param array{environment: 'production'|'ote', clientId: string, password: string, certificate: string,
      *   privateKey: string, passphrase?: string, caFile?: string, host?: string, port?: int,
      *   timeouts?: array{connect?: int|float, read?: int|float}, logger?: callable(array<string, mixed>): void,
-     *   clTRIDPrefix?: string} $options
+     *   clTRIDPrefix?: string, contactIdPrefix?: string} $options
      *        certificate, privateKey and caFile take a PEM string or a file path; timeouts are seconds
-     *        (connect 10, read 30); host and port are for tests, and a host override needs caFile
+     *        (connect 10, read 30); host and port are for tests, and a host override needs caFile;
+     *        contactIdPrefix (up to 8 letters and digits) starts the ids contact create() generates
      * @throws NixiEppException config, when an option is missing or wrong (nothing is opened)
      */
     public function __construct(#[\SensitiveParameter] array $options)
@@ -132,23 +133,30 @@ final class NixiEppClient
      * Proves the registry answers and the login works: connects when needed, sends <hello>, and
      * returns the greeting with the timings. A session health() opened is closed again.
      */
-    public function health(): Health
+    public function health(): HealthReport
     {
-        $opened = false;
-        if (!$this->session->isOpen()) {
+        $start = hrtime(true);
+        $opened = !$this->session->isOpen();
+        if ($opened) {
             $this->connect();
-            $opened = true;
         }
         try {
-            $start = hrtime(true);
+            $h = hrtime(true);
             $greeting = $this->hello();
-            $helloMs = round((hrtime(true) - $start) / 1e6, 3);
+            $helloMs = round((hrtime(true) - $h) / 1e6, 3);
         } finally {
             if ($opened) {
                 $this->close();
             }
         }
-        return new Health($greeting, $this->session->connectMs, $this->session->loginMs, $helloMs);
+        return new HealthReport(
+            $greeting,
+            $opened ? $this->session->loginCode : null,
+            $this->session->connectMs,
+            $this->session->loginMs,
+            $helloMs,
+            round((hrtime(true) - $start) / 1e6, 3),
+        );
     }
 
     /** True while the session is logged in and in step. */
@@ -198,22 +206,24 @@ final class NixiEppClient
     }
 
     /**
-     * A random contact id of 16 characters: the prefix in upper case, "_", then random letters and
-     * digits, for example EXAMPLE_7K2Q9ZBD. Use your registrar's own prefix so ids never collide
-     * with another registrar's.
+     * A random contact id: the prefix in upper case, "_", then random upper-case letters and digits,
+     * at most 16 characters (EPP's limit), for example EXAMPLE_7K2Q9ZBD. Without a prefix: 12 random
+     * characters. Use your registrar's own prefix so ids never collide with another registrar's.
      *
-     * @param string $prefix 1 to 8 letters or digits
+     * @param string $prefix at most 8 letters and digits
      */
-    public static function generateContactId(string $prefix): string
+    public static function generateContactId(string $prefix = ''): string
     {
-        if (!preg_match('/^[A-Za-z0-9]{1,8}$/', $prefix)) {
-            throw NixiEppException::validation('the contact id prefix must be 1 to 8 letters or digits');
+        $p = strtoupper($prefix);
+        if (!preg_match('/^[A-Z0-9]{0,8}$/', $p)) {
+            throw NixiEppException::validation('the contact id prefix must be at most 8 letters and digits');
         }
-        $id = strtoupper($prefix) . '_';
-        while (strlen($id) < 16) {
-            $id .= self::pick(self::UPPER . self::DIGITS);
+        $room = $p === '' ? 12 : min(10, 16 - strlen($p) - 1);
+        $tail = '';
+        for ($i = 0; $i < $room; $i++) {
+            $tail .= self::pick(self::UPPER . self::DIGITS);
         }
-        return $id;
+        return $p === '' ? $tail : $p . '_' . $tail;
     }
 
     private static function pick(string $set): string

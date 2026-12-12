@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace AllsWeb\NixiEpp\Command;
 
 use AllsWeb\NixiEpp\Internal\Mask;
-use AllsWeb\NixiEpp\Internal\Response;
+use AllsWeb\NixiEpp\Internal\Parse;
 use AllsWeb\NixiEpp\Internal\Session;
 use AllsWeb\NixiEpp\Internal\Validate;
 use AllsWeb\NixiEpp\Internal\Xml;
-use AllsWeb\NixiEpp\Result\PollMessage;
+use AllsWeb\NixiEpp\Result\PollAckResult;
+use AllsWeb\NixiEpp\Result\PollResult;
 
 /**
  * The registry's message queue (transfers, deletions, renewals of your domains).
@@ -23,26 +24,33 @@ final class PollCommands
     }
 
     /** The oldest message, or code 1300 with id null when the queue is empty. */
-    public function request(): PollMessage
+    public function request(): PollResult
     {
-        return self::message($this->session->run('poll:request', '<poll op="req"/>'));
-    }
-
-    /** Removes the message from the queue. */
-    public function ack(string $id): PollMessage
-    {
-        $id = Validate::messageId($id);
-        return self::message($this->session->run('poll:ack', '<poll op="ack" msgID="' . Xml::esc($id) . '"/>'));
-    }
-
-    private static function message(Response $res): PollMessage
-    {
+        $res = $this->session->run('poll:request', '<poll op="req"/>');
         $data = null;
         $el = Xml::firstElement($res->resData);
         if ($el !== null && $el->ownerDocument !== null) {
             $xml = $el->ownerDocument->saveXML($el);
             $data = $xml === false ? null : Mask::xml($xml);
         }
-        return new PollMessage($res->result(), $res->queueCount ?? 0, $res->queueId, $res->queueDate, $res->queueMessage, $data);
+        $trn = $res->data(Xml::NS_DOMAIN, 'trnData');
+        return new PollResult(
+            $res->result(),
+            $res->queueCount ?? 0,
+            $res->queueId,
+            $res->queueDate,
+            Parse::dates(['qDate' => $res->queueDate]),
+            $res->queueMessage,
+            $trn !== null ? Parse::transferData($trn, '') : null,
+            $data,
+        );
+    }
+
+    /** Removes the message from the queue. */
+    public function ack(string $id): PollAckResult
+    {
+        $id = Validate::messageId($id);
+        $res = $this->session->run('poll:ack', '<poll op="ack" msgID="' . Xml::esc($id) . '"/>');
+        return new PollAckResult($res->result(), $res->queueCount ?? 0, $res->queueId);
     }
 }

@@ -20,7 +20,7 @@ final class Options
 
     private const KNOWN = [
         'environment', 'clientId', 'password', 'certificate', 'privateKey', 'passphrase', 'caFile',
-        'host', 'port', 'timeouts', 'logger', 'clTRIDPrefix',
+        'host', 'port', 'timeouts', 'logger', 'clTRIDPrefix', 'contactIdPrefix',
     ];
 
     /**
@@ -41,6 +41,7 @@ final class Options
         public readonly float $readTimeout,
         public readonly ?\Closure $logger,
         public readonly string $clTRIDPrefix,
+        public readonly string $contactIdPrefix,
     ) {
     }
 
@@ -129,6 +130,10 @@ final class Options
         if (!is_string($prefix) || !preg_match('/^[A-Za-z0-9_-]{1,16}$/', $prefix)) {
             throw NixiEppException::config('clTRIDPrefix must be 1 to 16 letters, digits, "_" or "-"');
         }
+        $contactPrefix = $o['contactIdPrefix'] ?? '';
+        if (!is_string($contactPrefix) || !preg_match('/^[A-Za-z0-9]{0,8}$/', $contactPrefix)) {
+            throw NixiEppException::config('contactIdPrefix must be at most 8 letters and digits');
+        }
 
         return new self(
             $env,
@@ -145,6 +150,7 @@ final class Options
             $seconds('read', 30.0),
             $logger === null ? null : \Closure::fromCallable($logger),
             $prefix,
+            strtoupper($contactPrefix),
         );
     }
 
