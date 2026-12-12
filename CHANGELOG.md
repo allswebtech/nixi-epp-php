@@ -17,8 +17,8 @@ The first release, 1.0.0.
   not-yet-valid certificates, a key that does not match, a chain before the leaf, a CSR given as the
   certificate, encrypted keys, CA files; warnings under 30 days left, for RSA keys under 4096 bits and
   for a certificate whose common name is not the client ID.
-- Domain commands: check (five names per command, optional fee-0.7 prices), info (every contact of each
-  role, the Unicode name `uname` and the IDN table), create (DNSSEC, fee, idn-1.0 table), renew with
+- Domain commands: check (five names per command, optional fee-0.7 prices), info (the first contact of each
+  role in `contacts`, every one in `contactList`, the Unicode name `uname` and the IDN table), create (DNSSEC, fee, idn-1.0 table), renew with
   `curExpDate`, update, delete, restore and the restore report (rgp-1.0), transfer request, query,
   approve, reject and cancel.
 - Domain helpers: `setNameservers()`, `setLock()`, `setContacts()` (the exact set per role),

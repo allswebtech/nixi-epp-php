@@ -603,7 +603,7 @@ final class Suite
             $id = $other['res']->id;
             $this->report['created']['A']['contacts'][] = $id;
             $this->step('S06.8', 'domain:update tech contact', ['ok' => true], fn () => $this->a()->domain->setContacts($d1, ['tech' => $id]));
-            $this->step('S06.9', 'domain:info', ['ok' => true, 'check' => fn ($r) => ($r->contacts['tech'] ?? []) === [$id] ?: 'tech ' . implode(',', $r->contacts['tech'] ?? [])], fn () => $this->a()->domain->info($d1));
+            $this->step('S06.9', 'domain:info', ['ok' => true, 'check' => fn ($r) => ($r->contacts['tech'] ?? null) === $id ?: 'tech ' . ($r->contacts['tech'] ?? '-')], fn () => $this->a()->domain->info($d1));
         }
         $code = NixiEppClient::generateAuthCode();
         $this->step('S06.10', 'domain:update authInfo', ['ok' => true], fn () => $this->a()->domain->resetAuthCode($d1, $code));

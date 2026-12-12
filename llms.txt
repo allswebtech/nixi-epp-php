@@ -30,7 +30,7 @@ $client = new NixiEppClient([
 ]);
 $client->connect();                      // Greeting {serverId, serverDate, objURIs, extURIs}
 $client->domain->check(['example.in']);  // ->domains[] {name, available, reason, fee?}
-$client->domain->info('example.in');     // ->statuses, ->contacts (role => list of ids), ->nameservers, ->exDate, ->date->exDate, ->sponsored, ->authInfo, ->uname
+$client->domain->info('example.in');     // ->statuses, ->contacts (role => first id), ->contactList (every {type, id}), ->nameservers, ->exDate, ->date->exDate, ->sponsored, ->authInfo, ->uname
 $client->domain->create(['name' => 'example.in', 'years' => 1, 'registrant' => 'ID', 'contacts' => ['admin' => 'ID', 'tech' => 'ID', 'billing' => 'ID'], 'nameservers' => ['ns1.example.net']]);
 $client->domain->renew('example.in', $info->date->exDate, 1);
 $client->domain->update('example.in', ['add' => [...], 'rem' => [...], 'chg' => [...]]);

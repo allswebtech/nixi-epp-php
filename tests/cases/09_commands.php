@@ -90,7 +90,8 @@ test('commands: domain create, info, renew with curExpDate, dates in UTC', funct
     eq(false, $r->pending);
     $i = $c->domain->info('life.in');
     eq(['ns1.example.net', 'ns2.example.net'], $i->nameservers);
-    eq(['admin' => [$id], 'tech' => [$id]], $i->contacts);
+    eq(['admin' => $id, 'tech' => $id], $i->contacts);
+    eq([['type' => 'admin', 'id' => $id], ['type' => 'tech', 'id' => $id]], $i->contactList);
     eq($id, $i->registrant);
     eq('example_in', $i->clID);
     eq(true, $i->sponsored);
@@ -344,8 +345,8 @@ test('helpers: setContacts changes the roles given, in one update', function () 
     eq(['domain:info', 'domain:update'], $reg->commands());
     $i = $c->domain->info('roles.in');
     eq($other, $i->registrant);
-    eq([$other], $i->contacts['tech'] ?? null);
-    eq([$id], $i->contacts['admin'] ?? null);
+    eq($other, $i->contacts['tech'] ?? null);
+    eq($id, $i->contacts['admin'] ?? null);
     eq([], $c->domain->setContacts('roles.in', ['tech' => $other])->changed);
     $c->close();
 });
@@ -355,10 +356,13 @@ test('helpers: every contact of a role is read, and setContacts sets the exact s
     $x = $c->contact->create(['name' => 'Second Tech', 'street' => ['1 Lane'], 'city' => 'Pune', 'cc' => 'IN', 'voice' => '+91.2011111111', 'email' => 'x@example.in'])->id;
     $y = $c->contact->create(['name' => 'Third Tech', 'street' => ['2 Lane'], 'city' => 'Pune', 'cc' => 'IN', 'voice' => '+91.2022222222', 'email' => 'y@example.in'])->id;
     $c->domain->create(['name' => 'many.in', 'registrant' => $id, 'contacts' => ['tech' => [$id, $x], 'admin' => $id]]);
-    eq([$id, $x], $c->domain->info('many.in')->contacts['tech'] ?? null);
+    $techs = static fn ($info): array => array_values(array_map(static fn (array $c): string => $c['id'], array_filter($info->contactList, static fn (array $c): bool => $c['type'] === 'tech')));
+    $i = $c->domain->info('many.in');
+    eq([$id, $x], $techs($i), 'contactList holds every tech contact');
+    eq($id, $i->contacts['tech'] ?? null, 'contacts holds the first of each role, as in the Node.js library');
     $r = $c->domain->setContacts('many.in', ['tech' => [$x, $y]]);
     eq(['tech'], $r->changed);
-    eq([$x, $y], $c->domain->info('many.in')->contacts['tech'] ?? null);
+    eq([$x, $y], $techs($c->domain->info('many.in')));
     $update = array_values(array_filter($reg->log(), static fn ($e) => $e['command'] === 'domain:update'));
     $last = end($update)['xml'];
     contains('<domain:rem><domain:contact type="tech">' . $id . '</domain:contact></domain:rem>', $last);

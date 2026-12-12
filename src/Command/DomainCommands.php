@@ -138,11 +138,13 @@ final class DomainCommands
         $res = $this->session->run('domain:info', '<info>' . self::open('info') . Xml::el('domain:name', $name, ' hosts="' . $hosts . '"') . $auth . '</domain:info></info>', '', $secrets);
         $d = $res->data(self::NS, 'infData');
         $contacts = [];
+        $contactList = [];
         foreach (Xml::children($d, self::NS, 'contact') as $c) {
             $type = Xml::attr($c, 'type');
             $id = trim($c->textContent);
             if (in_array($type, self::ROLES, true) && $id !== '') {
-                $contacts[$type][] = $id;
+                $contacts[$type] ??= $id;
+                $contactList[] = ['type' => $type, 'id' => $id];
             }
         }
         $ns = [];
@@ -184,6 +186,7 @@ final class DomainCommands
             Parse::statuses($res->ext(Xml::NS_RGP, 'infData'), Xml::NS_RGP, 'rgpStatus'),
             Xml::text($d, self::NS, 'registrant'),
             $contacts,
+            $contactList,
             array_values(array_unique($ns)),
             array_map('strtolower', Xml::texts($d, self::NS, 'host')),
             $clID,
@@ -654,7 +657,12 @@ final class DomainCommands
             if (!isset($want[$role])) {
                 continue;
             }
-            $have = $info->contacts[$role] ?? [];
+            $have = [];
+            foreach ($info->contactList as $c) {
+                if ($c['type'] === $role) {
+                    $have[] = $c['id'];
+                }
+            }
             $toRem = array_values(array_filter($have, static fn (string $id): bool => !self::hasId($want[$role], $id)));
             $toAdd = array_values(array_filter($want[$role], static fn (string $id): bool => !self::hasId($have, $id)));
             if ($toAdd === [] && $toRem === []) {

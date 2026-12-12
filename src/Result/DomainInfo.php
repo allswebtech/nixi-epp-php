@@ -12,7 +12,9 @@ final class DomainInfo extends Result
      * @param list<string> $rgpStatuses grace period statuses (rgp-1.0), for example redemptionPeriod
      * @param string $uname the name in Unicode (the same as name for a name without xn-- labels)
      * @param ?string $idnTable the IDN table the registry holds for the name (idn-1.0), when it says
-     * @param array{admin?: list<string>, tech?: list<string>, billing?: list<string>} $contacts every contact id of each role
+     * @param array{admin?: string, tech?: string, billing?: string} $contacts the first contact of each role
+     * @param list<array{type: string, id: string}> $contactList every contact of every role, in the
+     *        registry's order (a role can hold more than one)
      * @param list<string> $nameservers
      * @param list<string> $hosts host objects below this domain
      * @param ?string $clID the sponsoring registrar
@@ -31,6 +33,7 @@ final class DomainInfo extends Result
         public readonly array $rgpStatuses,
         public readonly ?string $registrant,
         public readonly array $contacts,
+        public readonly array $contactList,
         public readonly array $nameservers,
         public readonly array $hosts,
         public readonly ?string $clID,

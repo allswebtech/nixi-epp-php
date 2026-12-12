@@ -272,7 +272,8 @@ echo $r->domains[0]->fee?->total, ' ', $r->domains[0]->fee?->currency;   // "9.9
 // Info
 $d = $client->domain->info('example.in');    // ['hosts' => 'all'|'del'|'sub'|'none', 'authInfo' => '...']
 $d->statuses;           // ['ok'] or ['clientTransferProhibited', ...]
-$d->contacts;           // ['admin' => ['EXAMPLE_7K2Q9ZBD4M'], 'tech' => [...], 'billing' => [...]]: every id of a role
+$d->contacts;           // ['admin' => 'EXAMPLE_7K2Q9ZBD4M', 'tech' => ..., 'billing' => ...]: the first of each role
+$d->contactList;        // [['type' => 'tech', 'id' => '...'], ...]: every contact, when a role holds more than one
 $d->uname;              // the name in Unicode ('भारत.in' for xn--h2brj9c.in); $d->idnTable from idn-1.0
 $d->nameservers;        // ['ns1.example.net', 'ns2.example.net']
 $d->exDate;             // '2027-12-12T08:30:00.000Z' (ISO 8601, UTC)
