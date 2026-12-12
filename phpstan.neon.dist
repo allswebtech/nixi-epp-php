@@ -1,0 +1,11 @@
+parameters:
+  level: max
+  paths:
+    - src
+  phpVersion:
+    min: 80100
+    max: 80699
+  tmpDir: .phpstan-cache
+  # The array shapes in the public PHPDoc describe what callers should pass; the code still
+  # checks every value at run time, because a caller's types are never guaranteed.
+  treatPhpDocTypesAsCertain: false

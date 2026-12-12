@@ -1,0 +1,59 @@
+{
+    "name": "allsweb/nixi-epp",
+    "description": "EPP client for the .IN Registry (NIXI, operated by Tucows Registry Services): register and manage .in domains with mutual TLS. Unofficial, zero dependencies.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "nixi",
+        "nixi-registry",
+        "epp",
+        "epp-client",
+        ".in",
+        "in-registry",
+        "inregistry",
+        "dot-in-domains",
+        "domain",
+        "registrar",
+        "tucows",
+        "tucows-registry",
+        "tucowsregistry",
+        "rfc5730",
+        "dns",
+        "india"
+    ],
+    "homepage": "https://github.com/allswebtech/nixi-epp-php",
+    "authors": [
+        {
+            "name": "AllsWeb",
+            "homepage": "https://www.allsweb.com"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/allswebtech/nixi-epp-php/issues",
+        "source": "https://github.com/allswebtech/nixi-epp-php",
+        "docs": "https://github.com/allswebtech/nixi-epp-php#readme",
+        "security": "https://github.com/allswebtech/nixi-epp-php/security/policy"
+    },
+    "require": {
+        "php": "^8.1",
+        "ext-dom": "*",
+        "ext-libxml": "*",
+        "ext-openssl": "*"
+    },
+    "require-dev": {
+        "phpstan/phpstan": "^2.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "AllsWeb\\NixiEpp\\": "src/"
+        }
+    },
+    "scripts": {
+        "test": "php tests/run.php",
+        "analyse": "phpstan analyse --no-progress",
+        "bench": "php tests/bench.php"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

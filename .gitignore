@@ -1,0 +1,11 @@
+/vendor/
+/composer.lock
+/.phpstan-cache/
+*.zip
+*.tar
+.DS_Store
+# Never commit credentials
+*.key
+*.p12
+*.pfx
+.env
