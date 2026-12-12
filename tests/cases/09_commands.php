@@ -434,3 +434,22 @@ test('commands: an echoed name the registry garbled (UTF-8 read as Latin-1) is n
     contains('à¤', $e->getMessage(), 'the reason is passed on as the registry wrote it');
     $c->close();
 });
+
+test('commands: an IDN refused by the registry is sent (not refused locally), and the error points to the IDN FAQ', function () {
+    [$reg, $c, $id] = flow();
+    $faq = 'https://github.com/allswebtech/nixi-epp-php#can-i-register-internationalised-idn-names';
+    $reg->clearLog();
+    // OT&E run 2: under .in, without the idn extension: 2004 "idn_table required for idn".
+    $e = throwsKind(fn () => $c->domain->create(['name' => 'xn--h2brj9c.in', 'registrant' => $id, 'contacts' => []]), NixiEppException::COMMAND, 'idn_table required for idn');
+    eq(2004, $e->eppCode);
+    contains($faq, $e->getMessage());
+    eq(['idn_table required for idn'], $e->reasons, 'the reasons stay the registry\'s own');
+    eq(['domain:create'], $reg->commands(), 'the command was sent: another table may exist');
+    // With the table hi: 2004 "idn table hin_deva invalid for this tld".
+    $e = throwsKind(fn () => $c->domain->create(['name' => 'xn--h2brj9c.in', 'registrant' => $id, 'contacts' => [], 'idnTable' => 'hi']), NixiEppException::COMMAND, 'hin_deva invalid for this tld');
+    contains($faq, $e->getMessage());
+    // An ordinary 2004 on an ASCII name gets no IDN hint.
+    $e = throwsKind(fn () => $c->domain->create(['name' => 'premium-plain.in', 'registrant' => $id, 'contacts' => []]), NixiEppException::COMMAND, 'EPP 2004');
+    notContains($faq, $e->getMessage());
+    $c->close();
+});

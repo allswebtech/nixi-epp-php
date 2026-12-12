@@ -342,7 +342,11 @@ final class DomainCommands
             . '<domain:authInfo>' . Xml::el('domain:pw', $authInfo) . '</domain:authInfo></domain:create></create>';
         $ext = ($ds !== [] ? '<secDNS:create xmlns:secDNS="' . Xml::NS_SECDNS . '">' . self::dsXml($ds) . '</secDNS:create>' : '')
             . $idn . self::feeXml('create', $fee);
-        $res = $this->session->run('domain:create', $inner, $ext, [$authInfo]);
+        try {
+            $res = $this->session->run('domain:create', $inner, $ext, [$authInfo]);
+        } catch (NixiEppException $e) {
+            throw self::idnHint($e, $name);
+        }
         $d = $res->data(self::NS, 'creData');
         $crDate = Dates::iso(Xml::text($d, self::NS, 'crDate'));
         $exDate = Dates::iso(Xml::text($d, self::NS, 'exDate'));
@@ -623,6 +627,22 @@ final class DomainCommands
             $changes['rem'] = ['nameservers' => $removed];
         }
         return new SetNameserversResult($this->update($name, $changes), $name, Validate::unicode($name), $added, $removed, $created);
+    }
+
+    /** Where the README says which IDN zones and tables the registry accepts (measured on OT&E). */
+    public const IDN_FAQ = 'https://github.com/allswebtech/nixi-epp-php#can-i-register-internationalised-idn-names';
+
+    /**
+     * A registry refusal of an internationalised name, with a pointer to the FAQ that lists what
+     * OT&E accepted. Nothing is refused locally: the registry may offer a table not measured yet.
+     */
+    private static function idnHint(NixiEppException $e, string $name): NixiEppException
+    {
+        $aboutIdn = static fn (string $r): bool => stripos($r, 'idn') !== false;
+        if ($e->kind !== NixiEppException::COMMAND || !str_contains($name, 'xn--') || array_filter($e->reasons, $aboutIdn) === []) {
+            return $e;
+        }
+        return new NixiEppException($e->kind, $e->getMessage() . '. Which zones and IDN tables the registry accepts: ' . self::IDN_FAQ, $e->retryable, $e->eppCode, $e->clTRID, $e->svTRID, $e->reasons, $e);
     }
 
     /** One form per host name for comparing: lower case, no trailing dot, internationalised as A-label. */

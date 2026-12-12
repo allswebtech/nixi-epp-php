@@ -400,10 +400,13 @@ final class FakeRegistry
             // OT&E: the table "hi" is the registry's hin_deva. Under .in it is refused (2004 "idn table
             // hin_deva invalid for this tld"); under .भारत it is a table, and a label holding
             // Devanagari digits (or ASCII) is refused, the U-label quoted garbled. Without the idn
-            // extension a .in name is accepted here (not measured).
+            // extension an IDN under .in is 2004 "idn_table required for idn" (OT&E run 2).
             $table = self::text($x, '../e:extension/idn:data/idn:table', $cmd);
             $uname = self::text($x, '../e:extension/idn:data/idn:uname', $cmd);
             $regTable = $table === 'hi' ? 'hin_deva' : $table;
+            if ($table === '' && str_contains($name, 'xn--')) {
+                throw new EppFault(2004, 'idn_table required for idn');
+            }
             if ($table !== '' && str_ends_with($name, '.in')) {
                 throw new EppFault(2004, "idn table $regTable invalid for this tld");
             }

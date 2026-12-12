@@ -26,7 +26,8 @@ The first release, 1.0.0.
   `setContacts()` (the exact set per role), `getAuthCode()`, `resetAuthCode()`.
 - Registry reasons are read from `<result><value><msg>` (the .IN Registry's form) and from
   `<extValue><reason>`. Names in results are the ones sent, never an echoed U-label (the registry
-  echoes them garbled).
+  echoes them garbled). A registry refusal of an internationalised name links to the README's IDN
+  answer, which lists what OT&E accepted (`.भारत` with the table `hi`; not `.in`).
 - Session safety: a strict `clTRID` check on every answer (an answer without ours is never given ours);
   2500–2502 end the session; a session the registry closed while idle is noticed before a command is
   written into it; `withSession()` cannot be nested; a command sent from inside a command is refused.

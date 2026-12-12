@@ -14,6 +14,7 @@ Key facts:
 - OT&E live suite (opt-in, never production): `php tests/ote/run.php` with NIXI_OTE_* environment variables; writes report.json and a masked transcript.
 - Extensions used: secDNS-1.1, rgp-1.0, fee-0.7, idn-1.0. Zones: .in (and .co.in and the other second-level zones) and .भारत (xn--h2brj9c).
 - Name server (glue) addresses must be public unicast: documentation, private, loopback, link-local, multicast and other special-use addresses are refused (the registry answers 2306). A host inside .in or .भारत needs at least one address (the registry answers 2308 "requires glue").
+- IDN (measured on OT&E): .भारत with the idn table "hi" is accepted; .in with "hi" is refused (2004 "idn table hin_deva invalid for this tld"), and .in without the idn extension too (2004 "idn_table required for idn"). Use Devanagari letters, no digits. The library does not refuse IDNs under .in locally.
 - The registry keeps contact ids in lower case; ->id of a created contact is its form. Fees come in INR (OT&E: 500 for create, renew and transfer, 1500 for a restore, class "standard").
 
 Key API:

@@ -565,9 +565,10 @@ Glue must be the name server's public address. Use the address your name server 
 Create the host with its addresses: `host->create('ns1.example.in', ['<public IPv4>'])`, or in
 `setNameservers()` pass `['name' => 'ns1.example.in', 'addrs' => [...]]`.
 
-**`command: domain:create failed: ... (idn table hin_deva invalid for this tld) [EPP 2004]`**
-On OT&E the registry refused the IDN table under `.in` (the table `hi` is the registry's `hin_deva`).
-See the IDN question in the [FAQ](#faq).
+**`command: domain:create failed: ... (idn table hin_deva invalid for this tld) [EPP 2004]`** or **`(idn_table required for idn)`**
+IDN is not available under `.in` with the tables known so far (the table `hi` is the registry's
+`hin_deva`); `.भारत` with `hi` works. See
+[Can I register internationalised (IDN) names?](#can-i-register-internationalised-idn-names).
 
 **`command: domain:create failed: ... (invalid idn "à¤ªà¤°..." for table "hin_deva") [EPP 2004]`**
 The label holds a character the table does not allow (on OT&E: Devanagari digits). The registry quotes
@@ -680,62 +681,70 @@ password is in force, and the temporary one is in `password-recovery.txt` (mode 
 
 ## FAQ
 
-**How do I connect to the NIXI EPP server?**
+### How do I connect to the NIXI EPP server?
 Use TLS on port 700 with the client certificate from the registry console: `epp.nixiregistry.in` for
 production and `epp.ote.nixiregistry.in` for OT&E. With this library, pass `environment`, `clientId`,
 `password`, `certificate` and `privateKey` and call `connect()`; your server's IP must be whitelisted.
 
-**Which certificate file do I use?**
+### Which certificate file do I use?
 The certificate (leaf) download, or the full chain, as `certificate`, with the key you made the CSR with
 as `privateKey`. You do not need the server CA chain or the client CA: the library bundles the server
 root.
 
-**Does NIXI support loginSec?**
+### Does NIXI support loginSec?
 No. The .IN Registry does not offer the Login Security extension (RFC 8807), so the EPP password must be
 6 to 16 characters; the library refuses a longer one with a clear message.
 
-**Is this the Tucows Registry EPP client?**
+### Is this the Tucows Registry EPP client?
 It is an EPP client for the .IN Registry, whose EPP platform Tucows Registry Services (TRS) operates, so
 it follows Tucows Registry's EPP rules for `.in`. It is unofficial and not made or endorsed by Tucows,
 NIXI or the .IN Registry.
 
-**What is the .IN Registry / inregistry EPP?**
+### What is the .IN Registry / inregistry EPP?
 It is the EPP (Extensible Provisioning Protocol) interface of the .IN Registry, run by NIXI, through which
 accredited registrars register and manage `.in` domains. This library is a PHP client for it.
 
-**What is the difference between .in and .co.in?**
+### What is the difference between .in and .co.in?
 Both are run by the .IN Registry. `example.in` is a second-level name; `example.co.in` is under one of the
 registry's second-level zones (`co.in`, `net.in`, `org.in`, `firm.in`, `gen.in`, `ind.in` and others).
 The commands are the same for both: the library accepts any name of two or three labels ending in `.in`
 or `.भारत` (the registry's internationalised top-level domain, `xn--h2brj9c`) and leaves the zone rules
 to the registry.
 
-**Can I register internationalised (IDN) names?**
+### Can I register internationalised (IDN) names?
 Yes. Pass the name in Unicode when PHP's `intl` extension is installed (it is converted to its `xn--`
 form with the UTS #46 rules), or pass the `xn--` form yourself. Give `idnTable` on create (for example
 `hi`); the library then sends the idn-1.0 extension with the table and the Unicode name. Results carry
 `uname`, the Unicode form, with or without `intl`.
 
-Measured on OT&E (12 Dec 2026): under `.in`, the table `hi` is refused with 2004 "idn table hin_deva
-invalid for this tld". Under `.भारत` (`xn--h2brj9c`), `hi` is accepted as a table, and a label that held
-Devanagari digits (`परीक्षा०८३४०२`) was refused with 2004 "invalid idn ... for table hin_deva". Use
-Devanagari letters for a `.भारत` label. A Unicode label under `.in` without the idn extension is being
-measured (OT&E live suite step S13.4). The registry echoes U-labels garbled (UTF-8 read as Latin-1), so
-this library never takes a name from an echo: results keep the A-label you sent and compute `uname`.
+What the registry answered on OT&E (12 Dec 2026), for a label of Devanagari letters:
 
-**What is the difference between OT&E and production?**
+| Zone | idn extension | Answer |
+|---|---|---|
+| `.भारत` (`xn--h2brj9c`) | table `hi` | 1000: created, and `info()` works |
+| `.in` | table `hi` | 2004 "idn table hin_deva invalid for this tld" |
+| `.in` | none | 2004 "idn_table required for idn" |
+
+So IDN is not available on `.in` with the tables we know; it is on `.भारत` with `hi`. The library does
+not refuse an IDN under `.in` itself, because the registry may offer another table; when the registry
+refuses an internationalised name, the error message links to this answer. Under `.भारत`, a label
+holding Devanagari digits (`परीक्षा०८३४०२`) was refused with 2004 "invalid idn ... for table hin_deva":
+use letters. The registry echoes U-labels garbled (UTF-8 read as Latin-1), so this library never takes
+a name from an echo: results keep the A-label you sent and compute `uname`.
+
+### What is the difference between OT&E and production?
 OT&E is the registry's test system: same commands, nothing real, its own password, certificate and IP
 whitelist. Production is live: names you create there are registered and charged. Start on OT&E.
 
-**Can I run several sessions at once?**
+### Can I run several sessions at once?
 Yes, one client per session, up to the registry's limit of 10 concurrent sessions per registrar. Clients
 share no state, so many can live in one PHP process.
 
-**How do I keep a session open in a long-running worker?**
+### How do I keep a session open in a long-running worker?
 The registry ends a session after 30 seconds without a command. Call `hello()` every 20 seconds or so
 while idle, or connect again when you have work.
 
-**Does it work with WHMCS?**
+### Does it work with WHMCS?
 This is a library for your own code. For WHMCS, use the
 [.IN Registry registrar module for WHMCS](https://github.com/allswebtech/inregistry-registrars-whmcs-module).
 
