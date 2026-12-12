@@ -10,6 +10,7 @@ final class DomainActionResult extends Result
     public function __construct(
         Result $r,
         public readonly string $name,
+        public readonly string $uname,
     ) {
         parent::__construct($r->code, $r->message, $r->clTRID, $r->svTRID);
     }

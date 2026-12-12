@@ -14,6 +14,7 @@ final class RestoreResult extends Result
     public function __construct(
         Result $r,
         public readonly string $name,
+        public readonly string $uname,
         public readonly array $rgpStatuses,
         public readonly ?FeeCharged $fee,
     ) {

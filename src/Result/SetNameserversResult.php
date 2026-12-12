@@ -15,6 +15,7 @@ final class SetNameserversResult extends Result
     public function __construct(
         Result $r,
         public readonly string $name,
+        public readonly string $uname,
         public readonly array $added,
         public readonly array $removed,
         public readonly array $hostsCreated,

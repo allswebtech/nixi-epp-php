@@ -29,6 +29,18 @@ test('masking: a truncated document never leaks the secret after an unclosed pw'
 test('masking: free text loses every written form of a secret', function () {
     $t = Mask::text('a S&cr<e>t1 b S&amp;cr&lt;e&gt;t1 c', ['S&cr<e>t1']);
     eq('a *** b *** c', $t);
+    // Each special character may be escaped or not, by name or by number, independently.
+    $secret = "Ab'c&\"d<e>1";
+    foreach ([
+        "Ab'c&amp;\"d<e>1",                       // only & escaped
+        'Ab&apos;c&amp;&quot;d&lt;e&gt;1',         // all by name
+        'Ab&#39;c&#38;&#34;d&#60;e&#62;1',         // all by decimal number
+        'Ab&#x27;c&#x26;&#x22;d&#x3C;e&#x3e;1',    // all by hexadecimal number
+        'Ab&#039;c&amp;"d&lt;e>1',                 // a mix
+        '&#65;b\'c&amp;"d<e>1',                    // an ordinary letter by number
+    ] as $form) {
+        eq('[***]', Mask::text("[$form]", [$secret]), $form);
+    }
 });
 
 test('masking: the logger gets masked XML and timings, never the password or an auth code', function () {

@@ -12,6 +12,7 @@ use AllsWeb\NixiEpp\Internal\Credentials;
 use AllsWeb\NixiEpp\Internal\Options;
 use AllsWeb\NixiEpp\Internal\Session;
 use AllsWeb\NixiEpp\Result\HealthReport;
+use AllsWeb\NixiEpp\Result\Result;
 
 /**
  * EPP client for the .IN Registry (NIXI), whose EPP platform Tucows Registry Services operates.
@@ -58,15 +59,15 @@ final class NixiEppClient
     public readonly PollCommands $poll;
 
     private readonly Session $session;
+    private bool $inSession = false;
 
     /**
-     * @param array{environment: 'production'|'ote', clientId: string, password: string, certificate: string,
-     *   privateKey: string, passphrase?: string, caFile?: string, host?: string, port?: int,
-     *   timeouts?: array{connect?: int|float, read?: int|float}, logger?: callable(array<string, mixed>): void,
-     *   clTRIDPrefix?: string, contactIdPrefix?: string} $options
-     *        certificate, privateKey and caFile take a PEM string or a file path; timeouts are seconds
-     *        (connect 10, read 30); host and port are for tests, and a host override needs caFile;
-     *        contactIdPrefix (up to 8 letters and digits) starts the ids contact create() generates
+     * @param array<string, mixed> $options
+     *        environment ('production' or 'ote'), clientId, password, certificate and privateKey (each a
+     *        PEM string or a file path) are required; passphrase, caFile, host, port, timeouts
+     *        (['connect' => 10, 'read' => 30], seconds), logger (callable taking one array), clTRIDPrefix
+     *        and contactIdPrefix (up to 8 letters and digits, starts the ids contact create() generates)
+     *        are optional. host and port are for tests, and a host override needs caFile.
      * @throws NixiEppException config, when an option is missing or wrong (nothing is opened)
      */
     public function __construct(#[\SensitiveParameter] array $options)
@@ -90,13 +91,13 @@ final class NixiEppClient
 
     /**
      * Changes the EPP login password: logs in again with <newPW> (closing an open session first),
-     * and keeps the session open. Later connects use the new password; store it, because the old
-     * one stops working.
+     * and keeps the session open. Returns the login's result. Later connects use the new password;
+     * store it, because the old one stops working.
      *
-     * @param string $newPassword 6 to 16 characters
+     * @param string $newPassword 6 to 16 characters, not the current password
      * @throws NixiEppException validation, or what connect() throws
      */
-    public function changePassword(#[\SensitiveParameter] string $newPassword): Greeting
+    public function changePassword(#[\SensitiveParameter] string $newPassword): Result
     {
         $len = \AllsWeb\NixiEpp\Internal\Validate::length($newPassword);
         if ($len > 16) {
@@ -105,8 +106,19 @@ final class NixiEppClient
         if ($len < 6 || preg_match('/[\x00-\x1F\x7F]/', $newPassword) || $newPassword !== trim($newPassword) || str_contains($newPassword, '  ')) {
             throw NixiEppException::validation('the new password must be 6 to 16 characters, without control characters, spaces at either end or two spaces in a row');
         }
+        if ($newPassword === $this->session->password()) {
+            throw NixiEppException::validation('the new password must differ from the current one');
+        }
         $this->session->close();
-        return $this->session->connect($newPassword);
+        try {
+            $this->session->connect($newPassword);
+        } catch (NixiEppException $e) {
+            if (in_array($e->kind, [NixiEppException::TIMEOUT, NixiEppException::TRANSPORT, NixiEppException::PROTOCOL], true)) {
+                throw new NixiEppException($e->kind, $e->getMessage() . ' The registry may or may not have changed the password: if the current password is refused at the next connect(), the new one is in force.', $e->retryable, $e->eppCode, $e->clTRID, $e->svTRID, $e->reasons, $e);
+            }
+            throw $e;
+        }
+        return $this->session->loginResult ?? new Result(1000, '', null, null);
     }
 
     /** Logs out (when the session is in step) and closes. Never throws; calling it twice is fine. */
@@ -124,15 +136,23 @@ final class NixiEppClient
      */
     public function withSession(callable $fn): mixed
     {
-        $this->connect();
-        try {
-            $out = $fn($this);
-        } catch (\Throwable $e) {
-            $this->close();
-            throw $e;
+        if ($this->inSession) {
+            throw NixiEppException::config('withSession() cannot be nested: this client is already inside withSession(); use the client you were given directly');
         }
-        $this->close();
-        return $out;
+        $this->inSession = true;
+        try {
+            $this->connect();
+            try {
+                $out = $fn($this);
+            } catch (\Throwable $e) {
+                $this->close();
+                throw $e;
+            }
+            $this->close();
+            return $out;
+        } finally {
+            $this->inSession = false;
+        }
     }
 
     /** Sends <hello> and returns the greeting. Keeps an idle session alive (the registry ends it after 30 s). */

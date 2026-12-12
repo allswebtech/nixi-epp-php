@@ -10,7 +10,9 @@ final class DomainInfo extends Result
     /**
      * @param list<string> $statuses EPP statuses, for example ok, clientTransferProhibited
      * @param list<string> $rgpStatuses grace period statuses (rgp-1.0), for example redemptionPeriod
-     * @param array{admin?: string, tech?: string, billing?: string} $contacts the contact id of each role
+     * @param string $uname the name in Unicode (the same as name for a name without xn-- labels)
+     * @param ?string $idnTable the IDN table the registry holds for the name (idn-1.0), when it says
+     * @param array{admin?: list<string>, tech?: list<string>, billing?: list<string>} $contacts every contact id of each role
      * @param list<string> $nameservers
      * @param list<string> $hosts host objects below this domain
      * @param ?string $clID the sponsoring registrar
@@ -22,6 +24,8 @@ final class DomainInfo extends Result
     public function __construct(
         Result $r,
         public readonly string $name,
+        public readonly string $uname,
+        public readonly ?string $idnTable,
         public readonly ?string $roid,
         public readonly array $statuses,
         public readonly array $rgpStatuses,

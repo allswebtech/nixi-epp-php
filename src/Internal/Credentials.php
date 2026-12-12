@@ -35,27 +35,39 @@ final class Credentials
     ) {
     }
 
-    /** @return array{text: ?string, path: ?string, error: ?string} */
-    private static function load(string $value, string $label, bool $secret): array
+    /**
+     * A PEM text from a PEM string, a base64-encoded PEM (one line, as environment variables hold
+     * it), or the path of a readable file. The value itself is never quoted in a message, since a
+     * value that is none of these may be key material: only its label and length.
+     *
+     * @return array{text: ?string, path: ?string, error: ?string}
+     */
+    private static function load(string $value, string $label): array
     {
         if (str_contains($value, '-----BEGIN ')) {
             return ['text' => $value, 'path' => null, 'error' => null];
         }
-        $path = trim($value);
-        // A value that is not PEM is a path. It is quoted only when it cannot be key material.
-        $shown = !$secret && strlen($path) <= 1024 && !preg_match('/[\r\n]/', $path) ? " ($path)" : '';
-        if (!is_file($path) || !is_readable($path)) {
-            return ['text' => null, 'path' => null, 'error' => "$label is neither a PEM string nor a readable file$shown"];
+        $v = trim($value);
+        if (strlen($v) >= 64 && preg_match('/^[A-Za-z0-9+\/=\s]+$/', $v)) {
+            $decoded = base64_decode(preg_replace('/\s+/', '', $v) ?? '', true);
+            if (is_string($decoded) && str_contains($decoded, '-----BEGIN ')) {
+                return ['text' => $decoded, 'path' => null, 'error' => null];
+            }
         }
-        $size = @filesize($path);
+        $unknown = ['text' => null, 'path' => null, 'error' => "$label is not a PEM string, a base64-encoded PEM or the path of a readable file (a value of " . strlen($v) . ' characters)'];
+        // A path is one line, not too long, and names a file that exists.
+        if ($v === '' || strlen($v) > 4096 || preg_match('/[\x00-\x1F]/', $v) || !@is_file($v) || !is_readable($v)) {
+            return $unknown;
+        }
+        $size = @filesize($v);
         if ($size === false || $size > self::MAX_FILE) {
-            return ['text' => null, 'path' => null, 'error' => "$label file is too large to be a PEM file$shown"];
+            return ['text' => null, 'path' => null, 'error' => "the $label file is too large to be a PEM file"];
         }
-        $text = @file_get_contents($path);
+        $text = @file_get_contents($v);
         if ($text === false) {
-            return ['text' => null, 'path' => null, 'error' => "$label file cannot be read$shown"];
+            return ['text' => null, 'path' => null, 'error' => "the $label file cannot be read"];
         }
-        return ['text' => $text, 'path' => $path, 'error' => null];
+        return ['text' => $text, 'path' => $v, 'error' => null];
     }
 
     /** @return list<array{type: string, pem: string}> */
@@ -165,8 +177,8 @@ final class Credentials
         $daysLeft = $keyBits = null;
         $chain = 0;
 
-        $cert = self::load($o->certificate, 'certificate', false);
-        $key = self::load($o->privateKey, 'privateKey', true);
+        $cert = self::load($o->certificate, 'certificate');
+        $key = self::load($o->privateKey, 'privateKey');
         $certs = [];
         if ($cert['error'] !== null) {
             $problems[] = $cert['error'];
@@ -270,7 +282,7 @@ final class Credentials
         if ($o->caFile === null && $o->hostOverridden) {
             $problems[] = 'host is overridden, so the bundled registry CA is not used: pass caFile with the CA that signed that server\'s certificate (verification is never turned off)';
         } else {
-            $ca = $o->caFile !== null ? self::load($o->caFile, 'caFile', false) : ['text' => (string) @file_get_contents(self::bundledCa($o->environment)), 'path' => self::bundledCa($o->environment), 'error' => null];
+            $ca = $o->caFile !== null ? self::load($o->caFile, 'caFile') : ['text' => (string) @file_get_contents(self::bundledCa($o->environment)), 'path' => self::bundledCa($o->environment), 'error' => null];
             if ($ca['error'] !== null) {
                 $problems[] = $ca['error'];
             } else {

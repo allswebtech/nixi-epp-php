@@ -32,7 +32,7 @@ final class Parse
             $el = Xml::child($cd, $ns, 'name');
             if ($el !== null) {
                 $name = strtolower(trim($el->textContent));
-                $out[] = new CheckItem($name, self::avail($el), self::reason($cd, $ns), $fees[$name] ?? null);
+                $out[] = new CheckItem($name, Validate::unicode($name), self::avail($el), self::reason($cd, $ns), $fees[$name] ?? null);
             }
         }
         return $out;

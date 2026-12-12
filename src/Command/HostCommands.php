@@ -178,12 +178,17 @@ final class HostCommands
                 $last = $this->create($name, $addrs[$name] ?? []);
                 $created[] = $name;
             } catch (NixiEppException $e) {
-                // A name the check did not answer: "object exists" means it was there.
-                if ($available === null && $e->eppCode === 2302) {
-                    $existing[] = $name;
-                    continue;
+                // "Object exists": another worker may have created it after the check. It counts
+                // as existing when it is ours; a host of another registrar is not adopted.
+                if ($e->eppCode !== 2302) {
+                    throw $e;
                 }
-                throw $e;
+                $info = $this->info($name);
+                if ($info->clID === null || strcasecmp($info->clID, $this->session->clientId()) !== 0) {
+                    throw $e;
+                }
+                $last = $info;
+                $existing[] = $name;
             }
         }
         return new HostEnsureResult($last, $created, $existing);

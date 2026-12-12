@@ -59,7 +59,7 @@ final class DomainCommands
 
     private static function action(Response $res, string $name): DomainActionResult
     {
-        return new DomainActionResult($res->result(), $name);
+        return new DomainActionResult($res->result(), $name, Validate::unicode($name));
     }
 
     /**
@@ -140,8 +140,9 @@ final class DomainCommands
         $contacts = [];
         foreach (Xml::children($d, self::NS, 'contact') as $c) {
             $type = Xml::attr($c, 'type');
-            if (in_array($type, self::ROLES, true) && !isset($contacts[$type])) {
-                $contacts[$type] = trim($c->textContent);
+            $id = trim($c->textContent);
+            if (in_array($type, self::ROLES, true) && $id !== '') {
+                $contacts[$type][] = $id;
             }
         }
         $ns = [];
@@ -170,9 +171,14 @@ final class DomainCommands
         }
         $clID = Xml::text($d, self::NS, 'clID');
         $pw = Xml::text(Xml::child($d, self::NS, 'authInfo'), self::NS, 'pw');
+        $infoName = strtolower(Xml::text($d, self::NS, 'name') ?? $name);
+        $idnData = $res->ext(Xml::NS_IDN, 'data');
+        $table = Xml::text($idnData, Xml::NS_IDN, 'table');
         return new DomainInfo(
             $res->result(),
-            strtolower(Xml::text($d, self::NS, 'name') ?? $name),
+            $infoName,
+            Validate::unicode($infoName),
+            $table === '' ? null : $table,
             Xml::text($d, self::NS, 'roid'),
             Parse::statuses($d, self::NS),
             Parse::statuses($res->ext(Xml::NS_RGP, 'infData'), Xml::NS_RGP, 'rgpStatus'),
@@ -194,19 +200,27 @@ final class DomainCommands
         );
     }
 
-    /** @return array<string, string> contact id by role */
-    private static function roles(mixed $contacts, string $field, bool $withRegistrant = false): array
+    /**
+     * Contact ids by role; each role takes one id or a list of ids.
+     *
+     * @return array<string, list<string>>
+     */
+    private static function roles(mixed $contacts, string $field): array
     {
         if (!is_array($contacts)) {
             throw NixiEppException::validation("$field must be an array by role: ['admin' => 'ID', 'tech' => 'ID', 'billing' => 'ID']");
         }
-        $roles = $withRegistrant ? ['registrant', ...self::ROLES] : self::ROLES;
-        Validate::keys($contacts, $roles, $field);
+        Validate::keys($contacts, self::ROLES, $field);
         $out = [];
-        foreach ($roles as $role) {
-            if (isset($contacts[$role])) {
-                $out[$role] = Validate::contactId($contacts[$role], "$field.$role");
+        foreach (self::ROLES as $role) {
+            if (!isset($contacts[$role])) {
+                continue;
             }
+            $ids = is_array($contacts[$role]) ? $contacts[$role] : [$contacts[$role]];
+            if (!array_is_list($ids) || $ids === []) {
+                throw NixiEppException::validation("$field.$role must be a contact id or a non-empty list of contact ids");
+            }
+            $out[$role] = Validate::contactIds($ids, "$field.$role");
         }
         return $out;
     }
@@ -278,7 +292,7 @@ final class DomainCommands
     /**
      * Registers a domain.
      *
-     * @param array{name: string, years?: int, registrant: string, contacts: array{admin?: string, tech?: string, billing?: string},
+     * @param array{name: string, years?: int, registrant: string, contacts: array{admin?: string|list<string>, tech?: string|list<string>, billing?: string|list<string>},
      *   nameservers?: list<string>, authInfo?: string, dsData?: list<array{keyTag: int, alg: int, digestType: int, digest: string}>,
      *   fee?: array{amount: string, currency?: string}, idnTable?: string} $input
      *        years defaults to 1; authInfo is generated when not given and returned in the result: store it;
@@ -298,8 +312,7 @@ final class DomainCommands
                 throw NixiEppException::validation('idnTable is only for an internationalised name (one with an xn-- label)');
             }
             $this->session->requireExtension(Xml::NS_IDN, 'an IDN table');
-            $uname = Validate::unicode($name);
-            $idn = '<idn:data xmlns:idn="' . Xml::NS_IDN . '">' . Xml::el('idn:table', $table) . ($uname !== null ? Xml::el('idn:uname', $uname) : '') . '</idn:data>';
+            $idn = '<idn:data xmlns:idn="' . Xml::NS_IDN . '">' . Xml::el('idn:table', $table) . Xml::el('idn:uname', Validate::unicode($name)) . '</idn:data>';
         }
         $years = Validate::years($input['years'] ?? 1);
         $registrant = Validate::contactId($input['registrant'] ?? null, 'registrant');
@@ -315,8 +328,10 @@ final class DomainCommands
             $this->session->requireExtension(Xml::NS_SECDNS, 'DS records');
         }
         $contactXml = '';
-        foreach ($contacts as $role => $id) {
-            $contactXml .= Xml::el('domain:contact', $id, ' type="' . $role . '"');
+        foreach ($contacts as $role => $ids) {
+            foreach ($ids as $id) {
+                $contactXml .= Xml::el('domain:contact', $id, ' type="' . $role . '"');
+            }
         }
         $inner = '<create>' . self::open('create') . self::name($name) . Xml::el('domain:period', $years, ' unit="y"')
             . ($ns !== [] ? '<domain:ns>' . Xml::each('domain:hostObj', $ns) . '</domain:ns>' : '')
@@ -328,9 +343,11 @@ final class DomainCommands
         $d = $res->data(self::NS, 'creData');
         $crDate = Dates::iso(Xml::text($d, self::NS, 'crDate'));
         $exDate = Dates::iso(Xml::text($d, self::NS, 'exDate'));
+        $created = strtolower(Xml::text($d, self::NS, 'name') ?? $name);
         return new DomainCreateResult(
             $res->result(),
-            strtolower(Xml::text($d, self::NS, 'name') ?? $name),
+            $created,
+            Validate::unicode($created),
             $crDate,
             $exDate,
             Parse::dates(['crDate' => $crDate, 'exDate' => $exDate]),
@@ -359,7 +376,8 @@ final class DomainCommands
         $res = $this->session->run('domain:renew', $inner, self::feeXml('renew', $fee));
         $d = $res->data(self::NS, 'renData');
         $exDate = Dates::iso(Xml::text($d, self::NS, 'exDate'));
-        return new DomainRenewResult($res->result(), strtolower(Xml::text($d, self::NS, 'name') ?? $name), $exDate, Parse::dates(['exDate' => $exDate]), Parse::feeCharged($res, 'renData'));
+        $renewed = strtolower(Xml::text($d, self::NS, 'name') ?? $name);
+        return new DomainRenewResult($res->result(), $renewed, Validate::unicode($renewed), $exDate, Parse::dates(['exDate' => $exDate]), Parse::feeCharged($res, 'renData'));
     }
 
     /**
@@ -444,7 +462,7 @@ final class DomainCommands
             . '</domain:transfer></transfer>';
         $res = $this->session->run('domain:transfer:' . $op, $inner, $ext, $authInfo !== null ? [$authInfo] : []);
         $t = Parse::transferData($res->data(self::NS, 'trnData'), $name);
-        return new TransferResult($res->result(), $t->name, $t->trStatus, $t->reID, $t->reDate, $t->acID, $t->acDate, $t->exDate, $t->date, Parse::feeCharged($res, 'trnData'));
+        return new TransferResult($res->result(), $t->name, Validate::unicode($t->name), $t->trStatus, $t->reID, $t->reDate, $t->acID, $t->acDate, $t->exDate, $t->date, Parse::feeCharged($res, 'trnData'));
     }
 
     /**
@@ -507,7 +525,7 @@ final class DomainCommands
         $this->session->requireExtension(Xml::NS_RGP, 'restore');
         $ext = '<rgp:update xmlns:rgp="' . Xml::NS_RGP . '"><rgp:restore op="request"/></rgp:update>' . self::feeXml('update', $fee);
         $res = $this->session->run('domain:restore', '<update>' . self::open('update') . self::name($name) . '<domain:chg/></domain:update></update>', $ext);
-        return new RestoreResult($res->result(), $name, Parse::statuses($res->ext(Xml::NS_RGP, 'upData'), Xml::NS_RGP, 'rgpStatus'), Parse::feeCharged($res, 'updData'));
+        return new RestoreResult($res->result(), $name, Validate::unicode($name), Parse::statuses($res->ext(Xml::NS_RGP, 'upData'), Xml::NS_RGP, 'rgpStatus'), Parse::feeCharged($res, 'updData'));
     }
 
     /**
@@ -580,7 +598,7 @@ final class DomainCommands
         $added = array_values(array_diff($wanted, $info->nameservers));
         $removed = array_values(array_diff($info->nameservers, $wanted));
         if ($added === [] && $removed === []) {
-            return new SetNameserversResult($info, $name, [], [], []);
+            return new SetNameserversResult($info, $name, Validate::unicode($name), [], [], []);
         }
         $created = $added !== [] ? $this->hosts->ensureWith($added, $addrs)->created : [];
         $changes = [];
@@ -590,7 +608,7 @@ final class DomainCommands
         if ($removed !== []) {
             $changes['rem'] = ['nameservers' => $removed];
         }
-        return new SetNameserversResult($this->update($name, $changes), $name, $added, $removed, $created);
+        return new SetNameserversResult($this->update($name, $changes), $name, Validate::unicode($name), $added, $removed, $created);
     }
 
     /** Locks (true) or unlocks (false) the domain against transfers with clientTransferProhibited. */
@@ -606,16 +624,20 @@ final class DomainCommands
     }
 
     /**
-     * Sets the contact of each role given (registrant, admin, tech, billing); the others stay.
-     * One info, then one update only when something changes.
+     * Sets the contacts of each role given (registrant, admin, tech, billing) to exactly that set;
+     * the roles not given stay as they are. One info, then one update only when something changes.
      *
-     * @param array{registrant?: string, admin?: string, tech?: string, billing?: string} $roles
+     * @param array{registrant?: string, admin?: string|list<string>, tech?: string|list<string>, billing?: string|list<string>} $roles
      */
     public function setContacts(string $name, array $roles): SetContactsResult
     {
         $name = Validate::domainName($name);
-        $want = self::roles($roles, 'roles', true);
-        if ($want === []) {
+        Validate::keys($roles, ['registrant', ...self::ROLES], 'roles');
+        $registrant = isset($roles['registrant']) ? Validate::contactId($roles['registrant'], 'roles.registrant') : null;
+        $rest = $roles;
+        unset($rest['registrant']);
+        $want = self::roles($rest, 'roles');
+        if ($registrant === null && $want === []) {
             throw NixiEppException::validation('roles must name at least one role: registrant, admin, tech or billing');
         }
         $info = $this->info($name, ['hosts' => 'none']);
@@ -623,19 +645,26 @@ final class DomainCommands
         $add = [];
         $rem = [];
         $chg = [];
-        if (isset($want['registrant']) && strcasecmp($want['registrant'], (string) $info->registrant) !== 0) {
-            $chg['registrant'] = $want['registrant'];
+        if ($registrant !== null && strcasecmp($registrant, (string) $info->registrant) !== 0) {
+            $chg['registrant'] = $registrant;
             $changed[] = 'registrant';
         }
         foreach (self::ROLES as $role) {
-            $have = $info->contacts[$role] ?? null;
-            if (!isset($want[$role]) || ($have !== null && strcasecmp($have, $want[$role]) === 0)) {
+            if (!isset($want[$role])) {
                 continue;
             }
-            if ($have !== null) {
-                $rem[] = ['type' => $role, 'id' => $have];
+            $have = $info->contacts[$role] ?? [];
+            $toRem = array_values(array_filter($have, static fn (string $id): bool => !self::hasId($want[$role], $id)));
+            $toAdd = array_values(array_filter($want[$role], static fn (string $id): bool => !self::hasId($have, $id)));
+            if ($toAdd === [] && $toRem === []) {
+                continue;
             }
-            $add[] = ['type' => $role, 'id' => $want[$role]];
+            foreach ($toRem as $id) {
+                $rem[] = ['type' => $role, 'id' => $id];
+            }
+            foreach ($toAdd as $id) {
+                $add[] = ['type' => $role, 'id' => $id];
+            }
             $changed[] = $role;
         }
         if ($changed === []) {
@@ -652,6 +681,21 @@ final class DomainCommands
             $changes['chg'] = $chg;
         }
         return new SetContactsResult($this->update($name, $changes), $name, $changed);
+    }
+
+    /**
+     * Contact ids compare without case, as the registry does.
+     *
+     * @param list<string> $ids
+     */
+    private static function hasId(array $ids, string $id): bool
+    {
+        foreach ($ids as $i) {
+            if (strcasecmp($i, $id) === 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The domain's auth code, as domain info returns it to the sponsoring registrar (null when you do not sponsor it). */

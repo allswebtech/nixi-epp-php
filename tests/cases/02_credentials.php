@@ -76,15 +76,25 @@ test('credentials: a CSR given as the certificate is refused', function () {
 
 test('credentials: a key given as the certificate, a missing file and garbage are refused', function () {
     contains('holds a private key, not a certificate', report(['certificate' => Certs::path('clientKey')])->problems[0]);
-    contains('neither a PEM string nor a readable file (/nonexistent/client.pem)', report(['certificate' => '/nonexistent/client.pem'])->problems[0]);
+    contains('certificate is not a PEM string, a base64-encoded PEM or the path of a readable file (a value of 23 characters)', report(['certificate' => '/nonexistent/client.pem'])->problems[0]);
     contains('no PEM private key', report(['privateKey' => Certs::path('client')])->problems[0]);
 });
 
-test('credentials: a privateKey value that is not a readable file is never quoted', function () {
-    $secretish = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
-    $p = report(['privateKey' => $secretish])->problems;
-    contains('privateKey is neither a PEM string nor a readable file', $p[0]);
-    notContains($secretish, implode(' ', $p));
+test('credentials: a value that is not a readable file is never quoted, in any field', function () {
+    // The body of a PEM key without its header, as people paste it into environment variables.
+    $keyBody = implode('', array_slice(explode("\n", trim(Certs::pem('clientKey'))), 1, -1));
+    foreach (['privateKey', 'certificate', 'caFile'] as $field) {
+        $over = [$field => $keyBody] + ($field === 'caFile' ? ['host' => '127.0.0.1'] : []);
+        $all = json_encode(report($over));
+        notContains(substr($keyBody, 0, 40), (string) $all, $field);
+        notContains(substr($keyBody, -40), (string) $all, $field);
+    }
+});
+
+test('credentials: a base64-encoded PEM (one line, as in an environment variable) is accepted', function () {
+    $r = report(['certificate' => base64_encode(Certs::pem('client')), 'privateKey' => base64_encode(Certs::pem('clientKey'))]);
+    eq([], $r->problems);
+    eq(Certs::CLIENT_ID, $r->subject);
 });
 
 test('credentials: an encrypted key needs its passphrase, and a wrong one is named', function () {

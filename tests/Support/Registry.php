@@ -10,6 +10,9 @@ use AllsWeb\NixiEpp\NixiEppClient;
 final class Registry
 {
     public const PASSWORD = 'Secret-Pass1';
+    /** The second registrar account (other_in), for transfers between accounts. */
+    public const CLIENT_ID_B = 'other_in';
+    public const PASSWORD_B = 'Other-Pass-2';
 
     /** @var resource */
     private $process;
@@ -18,13 +21,17 @@ final class Registry
     public readonly int $port;
     public readonly string $state;
 
-    /** @param array{ext?: list<string>, tls12?: bool, cert?: string} $opts */
+    /** @param array{ext?: list<string>, tls12?: bool, cert?: string, idle?: float} $opts */
     public function __construct(array $opts = [])
     {
         $this->state = Files::tempDir('registry');
         $cmd = [PHP_BINARY, __DIR__ . '/fake-registry-server.php',
             '--cert', Certs::path($opts['cert'] ?? 'server'), '--key', Certs::path('serverKey'), '--ca', Certs::path('clientCa'),
-            '--state', $this->state, '--clid', Certs::CLIENT_ID, '--pw', self::PASSWORD];
+            '--state', $this->state, '--clid', Certs::CLIENT_ID, '--pw', self::PASSWORD,
+            '--clid2=' . self::CLIENT_ID_B, '--pw2=' . self::PASSWORD_B];
+        if (isset($opts['idle'])) {
+            $cmd[] = '--idle=' . $opts['idle'];
+        }
         if (isset($opts['ext'])) {
             $cmd[] = '--ext=' . implode(',', $opts['ext']);
         }
@@ -86,6 +93,17 @@ final class Registry
             'port' => $this->port,
             'timeouts' => ['connect' => 5, 'read' => 5],
         ], $over);
+    }
+
+    /**
+     * Options for the second account (other_in, certificate with that common name).
+     *
+     * @param array<string, mixed> $over
+     * @return array<string, mixed>
+     */
+    public function optionsB(array $over = []): array
+    {
+        return $this->options(array_merge(['clientId' => self::CLIENT_ID_B, 'password' => self::PASSWORD_B, 'certificate' => Certs::path('clientOtherCn')], $over));
     }
 
     /** @param array<string, mixed> $over */

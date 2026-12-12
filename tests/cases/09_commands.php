@@ -93,7 +93,7 @@ test('commands: domain create, info, renew with curExpDate, dates in UTC', funct
     eq(false, $r->pending);
     $i = $c->domain->info('life.in');
     eq(['ns1.example.net', 'ns2.example.net'], $i->nameservers);
-    eq(['admin' => $id, 'tech' => $id], $i->contacts);
+    eq(['admin' => [$id], 'tech' => [$id]], $i->contacts);
     eq($id, $i->registrant);
     eq('example_in', $i->clID);
     eq(true, $i->sponsored);
@@ -102,8 +102,10 @@ test('commands: domain create, info, renew with curExpDate, dates in UTC', funct
     eq(false, $c->domain->info('foreign.in', ['hosts' => 'none'])->sponsored);
     $renewed = $c->domain->renew('life.in', (string) $i->date->exDate, 3);
     eq((int) substr((string) $i->date->exDate, 0, 4) + 3, (int) substr((string) $renewed->date->exDate, 0, 4));
-    // A retried renew with the old curExpDate is refused by the registry: it cannot charge twice.
-    $e = throwsKind(fn () => $c->domain->renew('life.in', (string) $i->date->exDate, 3), NixiEppException::COMMAND, 'EPP 2306');
+    // A retried renew with the old curExpDate is refused by the registry (OT&E: 2004, no reason): it cannot charge twice.
+    $e = throwsKind(fn () => $c->domain->renew('life.in', (string) $i->date->exDate, 3), NixiEppException::COMMAND, 'EPP 2004');
+    eq([], $e->reasons);
+    eq(['addPeriod', 'renewPeriod'], $c->domain->info('life.in')->rgpStatuses);
     eq(false, $e->retryable);
     $c->close();
 });
@@ -136,17 +138,29 @@ test('commands: DNSSEC on create, info and update', function () {
 
 test('commands: delete, restore and the restore report', function () {
     [, $c, $id] = flow();
-    $c->domain->create(['name' => 'oops.in', 'registrant' => $id, 'contacts' => []]);
-    eq('oops.in', $c->domain->delete('oops.in')->name);
-    $i = $c->domain->info('oops.in');
+    // Inside the add grace period a delete purges the name at once (OT&E: 1000).
+    $c->domain->create(['name' => 'fresh.in', 'registrant' => $id, 'contacts' => []]);
+    eq(['addPeriod'], $c->domain->info('fresh.in')->rgpStatuses);
+    eq(['ok', 'inactive'], $c->domain->info('fresh.in')->statuses, 'no name servers: inactive');
+    eq(1000, $c->domain->delete('fresh.in')->code);
+    eq(true, $c->domain->check(['fresh.in'])->available('fresh.in'));
+    // In the renew grace period a delete is pending (OT&E: 1001).
+    $c->domain->create(['name' => 'aged-renewed.in', 'registrant' => $id, 'contacts' => []]);
+    $c->domain->renew('aged-renewed.in', (string) $c->domain->info('aged-renewed.in')->date->exDate, 1);
+    eq(true, $c->domain->delete('aged-renewed.in')->pending);
+    // Past every grace period a delete enters the redemption period, from which a restore brings it back.
+    $c->domain->create(['name' => 'aged-oops.in', 'registrant' => $id, 'contacts' => []]);
+    eq('aged-oops.in', $c->domain->delete('aged-oops.in')->name);
+    $i = $c->domain->info('aged-oops.in');
     eq(['pendingDelete'], $i->statuses);
     eq(['redemptionPeriod'], $i->rgpStatuses);
-    $restored = $c->domain->restore('oops.in');
-    eq('oops.in', $restored->name);
+    $restored = $c->domain->restore('aged-oops.in');
+    eq('aged-oops.in', $restored->name);
+    eq(['pendingRestore'], $restored->rgpStatuses);
     eq(null, $restored->fee);
-    eq(['pendingRestore'], $c->domain->info('oops.in')->rgpStatuses);
-    $c->domain->restoreReport('oops.in', ['preData' => 'before', 'postData' => 'after', 'delTime' => '2026-12-10T10:00:00Z', 'resTime' => '2026-12-11T10:00:00Z', 'resReason' => 'Registrant error', 'statements' => ['The information is true.']]);
-    eq([], $c->domain->info('oops.in')->rgpStatuses);
+    eq(['pendingRestore'], $c->domain->info('aged-oops.in')->rgpStatuses);
+    $c->domain->restoreReport('aged-oops.in', ['preData' => 'before', 'postData' => 'after', 'delTime' => '2026-12-10T10:00:00Z', 'resTime' => '2026-12-11T10:00:00Z', 'resReason' => 'Registrant error', 'statements' => ['The information is true.']]);
+    eq([], $c->domain->info('aged-oops.in')->rgpStatuses);
     $c->close();
 });
 
@@ -165,7 +179,10 @@ test('commands: transfers: request, query, cancel, approve, reject', function ()
     eq('pending', $c->domain->transferQuery('foreign.in')->trStatus);
     eq('clientCancelled', $c->domain->transferCancel('foreign.in')->trStatus);
     eq('clientApproved', $c->domain->transferApprove('incoming.in')->trStatus);
-    eq('other_in', $c->domain->info('incoming.in', ['authInfo' => 'Incoming-Auth1'])->clID);
+    $moved = $c->domain->info('incoming.in');
+    eq('other_in', $moved->clID);
+    eq(false, $moved->sponsored);
+    eq(null, $moved->authInfo, 'a non-sponsor without the code gets none');
     $c->close();
 });
 
@@ -238,6 +255,31 @@ test('commands: poll request and ack', function () {
     $c->close();
 });
 
+test('helpers: ensure() treats a host another worker created between check and create as existing (ours)', function () {
+    [$reg, $c] = flow();
+    // The check answers "available", then the create meets a host that appeared meanwhile.
+    $c->host->create('ns-race.example.net');
+    $reg->clearLog();
+    $reg->steer([['on' => 'host:check', 'do' => 'code', 'code' => 1000], ['on' => 'host:create', 'do' => 'code', 'code' => 2302]]);
+    $r = $c->host->ensure(['ns-race.example.net']);
+    eq([], $r->created);
+    eq(['ns-race.example.net'], $r->existing);
+    eq(['host:check', 'host:create', 'host:info'], $reg->commands());
+    $c->close();
+});
+
+test('helpers: ensure() does not adopt a host of another registrar after a 2302', function () {
+    [$reg, $c] = flow();
+    $b = new AllsWeb\NixiEpp\NixiEppClient($reg->optionsB());
+    $b->connect();
+    $b->host->create('ns-theirs.example.net');
+    $b->close();
+    $reg->steer([['on' => 'host:check', 'do' => 'code', 'code' => 1000]]);
+    $e = throwsKind(fn () => $c->host->ensure(['ns-theirs.example.net']), NixiEppException::COMMAND, 'EPP 2302');
+    eq(2302, $e->eppCode);
+    $c->close();
+});
+
 test('helpers: setNameservers sets an exact set and creates missing hosts', function () {
     [$reg, $c, $id] = flow();
     $c->host->create('ns1.example.net');
@@ -267,7 +309,7 @@ test('helpers: setLock changes only when needed', function () {
     eq(false, $c->domain->setLock('lockme.in', true)->changed);
     eq(['domain:info'], $reg->commands());
     eq(true, $c->domain->setLock('lockme.in', false)->changed);
-    eq(['ok'], $c->domain->info('lockme.in')->statuses);
+    eq(['ok', 'inactive'], $c->domain->info('lockme.in')->statuses);
     $c->close();
 });
 
@@ -305,9 +347,26 @@ test('helpers: setContacts changes the roles given, in one update', function () 
     eq(['domain:info', 'domain:update'], $reg->commands());
     $i = $c->domain->info('roles.in');
     eq($other, $i->registrant);
-    eq($other, $i->contacts['tech'] ?? null);
-    eq($id, $i->contacts['admin'] ?? null);
+    eq([$other], $i->contacts['tech'] ?? null);
+    eq([$id], $i->contacts['admin'] ?? null);
     eq([], $c->domain->setContacts('roles.in', ['tech' => $other])->changed);
+    $c->close();
+});
+
+test('helpers: every contact of a role is read, and setContacts sets the exact set', function () {
+    [$reg, $c, $id] = flow();
+    $x = $c->contact->create(['name' => 'Second Tech', 'street' => ['1 Lane'], 'city' => 'Pune', 'cc' => 'IN', 'voice' => '+91.2011111111', 'email' => 'x@example.in'])->id;
+    $y = $c->contact->create(['name' => 'Third Tech', 'street' => ['2 Lane'], 'city' => 'Pune', 'cc' => 'IN', 'voice' => '+91.2022222222', 'email' => 'y@example.in'])->id;
+    $c->domain->create(['name' => 'many.in', 'registrant' => $id, 'contacts' => ['tech' => [$id, $x], 'admin' => $id]]);
+    eq([$id, $x], $c->domain->info('many.in')->contacts['tech'] ?? null);
+    $r = $c->domain->setContacts('many.in', ['tech' => [$x, $y]]);
+    eq(['tech'], $r->changed);
+    eq([$x, $y], $c->domain->info('many.in')->contacts['tech'] ?? null);
+    $update = array_values(array_filter($reg->log(), static fn ($e) => $e['command'] === 'domain:update'));
+    $last = end($update)['xml'];
+    contains('<domain:rem><domain:contact type="tech">' . $id . '</domain:contact></domain:rem>', $last);
+    contains('<domain:add><domain:contact type="tech">' . $y . '</domain:contact></domain:add>', $last);
+    eq([], $c->domain->setContacts('many.in', ['tech' => [$y, $x]])->changed, 'same set, other order');
     $c->close();
 });
 

@@ -14,6 +14,7 @@ final class DomainRenewResult extends Result
     public function __construct(
         Result $r,
         public readonly string $name,
+        public readonly string $uname,
         public readonly ?string $exDate,
         public readonly Dates $date,
         public readonly ?FeeCharged $fee,

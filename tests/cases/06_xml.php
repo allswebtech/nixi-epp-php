@@ -93,9 +93,10 @@ test('xml: every command the library sends validates against the IETF schemas (a
     $c->domain->transferCancel('foreign.in');
     $c->domain->transferReject('incoming.in');
     $c->domain->update('xsd-a.in', ['rem' => ['statuses' => ['clientTransferProhibited']]]);
-    $c->domain->delete('xsd-a.in');
-    $c->domain->restore('xsd-a.in', ['fee' => ['amount' => '30.00']]);
-    $c->domain->restoreReport('xsd-a.in', ['preData' => 'ns1.example.net', 'postData' => 'ns1.example.net', 'delTime' => '2026-12-01T10:00:00Z', 'resTime' => '2026-12-02T10:00:00+05:30',
+    $c->domain->create(['name' => 'aged-xsd.in', 'registrant' => $id, 'contacts' => []]);
+    $c->domain->delete('aged-xsd.in');
+    $c->domain->restore('aged-xsd.in', ['fee' => ['amount' => '30.00']]);
+    $c->domain->restoreReport('aged-xsd.in', ['preData' => 'ns1.example.net', 'postData' => 'ns1.example.net', 'delTime' => '2026-12-01T10:00:00Z', 'resTime' => '2026-12-02T10:00:00+05:30',
         'resReason' => 'Registrant error', 'statements' => ['This registrar has not restored the domain to assume its rights.', 'The information in this report is true.'], 'other' => 'none'], ['fee' => ['amount' => '30.00', 'currency' => 'USD']]);
     $c->poll->request();
     $c->poll->ack('42');

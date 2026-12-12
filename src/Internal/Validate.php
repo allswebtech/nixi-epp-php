@@ -80,15 +80,23 @@ final class Validate
         return strtolower($out);
     }
 
-    /** The Unicode (U-label) form of an A-label name, when the intl extension can make it; else null. */
-    public static function unicode(string $ascii): ?string
+    /**
+     * The Unicode (U-label) form of a name, for display: with ext-intl when installed, else with
+     * the built-in Punycode decoder. A name without xn-- labels is returned as it is.
+     */
+    public static function unicode(string $ascii): string
     {
-        if (!str_contains($ascii, 'xn--') || !function_exists('idn_to_utf8')) {
-            return null;
+        if (stripos($ascii, 'xn--') === false) {
+            return $ascii;
         }
-        $info = [];
-        $out = idn_to_utf8($ascii, IDNA_NONTRANSITIONAL_TO_UNICODE | IDNA_CHECK_BIDI | IDNA_CHECK_CONTEXTJ | IDNA_USE_STD3_RULES, INTL_IDNA_VARIANT_UTS46, $info);
-        return is_string($out) && $out !== '' && (!is_array($info) || ($info['errors'] ?? 0) === 0) ? $out : null;
+        if (function_exists('idn_to_utf8')) {
+            $info = [];
+            $out = idn_to_utf8($ascii, IDNA_NONTRANSITIONAL_TO_UNICODE | IDNA_CHECK_BIDI | IDNA_CHECK_CONTEXTJ | IDNA_USE_STD3_RULES, INTL_IDNA_VARIANT_UTS46, $info);
+            if (is_string($out) && $out !== '' && (!is_array($info) || ($info['errors'] ?? 0) === 0)) {
+                return $out;
+            }
+        }
+        return Punycode::toUnicode($ascii);
     }
 
     /**

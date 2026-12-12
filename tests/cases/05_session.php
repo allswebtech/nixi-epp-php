@@ -105,6 +105,50 @@ test('session: withSession logs out when the callback throws its own error, and 
     eq('ok', $c->withSession(fn () => 'ok'));
 });
 
+test('session: withSession cannot be nested, and the outer session survives the attempt', function () {
+    $reg = registry();
+    $reg->clearLog();
+    $c = $reg->client();
+    $c->withSession(function (NixiEppClient $c) {
+        throwsKind(fn () => $c->withSession(fn () => null), NixiEppException::CONFIG, 'cannot be nested');
+        ok($c->isConnected(), 'the outer session is still open');
+        eq(true, $c->domain->check(['nested-ok.in'])->available('nested-ok.in'));
+    });
+    eq(['login', 'domain:check', 'logout'], $reg->commands());
+});
+
+test('session: a logger that sends a command from inside a command is refused, not interleaved', function () {
+    $reg = registry();
+    $holder = new stdClass();
+    $holder->client = null;
+    $holder->errors = [];
+    $c = $reg->client(['logger' => function (array $e) use ($holder) {
+        if (($e['type'] ?? '') === 'command' && ($e['command'] ?? '') === 'domain:check' && $holder->client !== null) {
+            try {
+                $holder->client->hello();
+            } catch (NixiEppException $x) {
+                $holder->errors[] = $x->getMessage();
+            }
+        }
+    }]);
+    $holder->client = $c;
+    $c->connect();
+    eq(true, $c->domain->check(['reentry.in'])->available('reentry.in'));
+    ok(count($holder->errors) === 1 && str_contains($holder->errors[0], 'busy'), 're-entry refused: ' . implode(' | ', $holder->errors));
+    ok($c->isConnected());
+    $holder->client = null;
+    $c->close();
+});
+
+test('session: an answer without clTRID is never given ours', function () {
+    $reg = registry();
+    $c = $reg->client();
+    $c->connect();
+    $reg->steer([['on' => 'domain:check', 'do' => 'no_cltrid', 'code' => 1000]]);
+    $e = throwsKind(fn () => $c->domain->check(['stamp.in']), NixiEppException::PROTOCOL, 'no clTRID');
+    eq(null, $e->clTRID, 'the answer had none');
+});
+
 test('session: withSession sends no logout after a desync', function () {
     $reg = registry();
     $reg->clearLog();
@@ -132,7 +176,7 @@ test('session: changePassword logs in with newPW, keeps the session, and later l
     $c = $reg->client();
     $c->connect();
     $reg->clearLog();
-    $c->changePassword('New-Secret-22');
+    eq(1000, $c->changePassword('New-Secret-22')->code);
     ok($c->isConnected());
     $log = $reg->log();
     eq(['logout', 'login'], array_column($log, 'command'));
@@ -145,6 +189,7 @@ test('session: changePassword logs in with newPW, keeps the session, and later l
     throwsKind(fn () => $reg->client(['password' => Registry::PASSWORD])->connect(), NixiEppException::AUTH, 'EPP 2200');
     throwsKind(fn () => $c->changePassword(str_repeat('x', 17)), NixiEppException::VALIDATION, 'longer than 16');
     throwsKind(fn () => $c->changePassword('short'), NixiEppException::VALIDATION, '6 to 16');
+    throwsKind(fn () => $c->changePassword('New-Secret-22'), NixiEppException::VALIDATION, 'differ');
 });
 
 test('session: the new password never reaches a log or an error', function () {

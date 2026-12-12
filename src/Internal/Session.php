@@ -6,6 +6,7 @@ namespace AllsWeb\NixiEpp\Internal;
 
 use AllsWeb\NixiEpp\Greeting;
 use AllsWeb\NixiEpp\NixiEppException;
+use AllsWeb\NixiEpp\Result\Result;
 
 /**
  * One EPP session: connect, greeting, login, commands, logout, close.
@@ -36,6 +37,10 @@ final class Session
     public float $connectMs = 0.0;
     public float $loginMs = 0.0;
     public ?int $loginCode = null;
+    /** The login's result (code, message, ids). */
+    public ?Result $loginResult = null;
+    /** True while a command waits for its answer: nothing else may use the connection then. */
+    private bool $busy = false;
 
     public function __construct(private readonly Options $o)
     {
@@ -63,9 +68,17 @@ final class Session
         return $this->transport !== null && $this->loggedIn && $this->inStep;
     }
 
+    public function password(): string
+    {
+        return $this->password;
+    }
+
     /** @param ?string $newPassword sent as <newPW>: the registry changes the password at this login */
     public function connect(#[\SensitiveParameter] ?string $newPassword = null): Greeting
     {
+        if ($this->busy) {
+            throw NixiEppException::config('connect() refused: the client is busy with another command');
+        }
         if ($this->isOpen()) {
             throw NixiEppException::config('already connected: call close() before connect()');
         }
@@ -181,6 +194,7 @@ final class Session
         }
         $this->loginMs = self::ms($start);
         $this->loginCode = $res->code;
+        $this->loginResult = $res->result();
         $this->loggedIn = true;
         if ($newPassword !== null) {
             $this->password = $newPassword;
@@ -232,14 +246,28 @@ final class Session
         if (!$this->loggedIn && !$beforeLogin) {
             throw NixiEppException::config("$command not sent: the session is not logged in; call connect()");
         }
+        if ($this->busy) {
+            throw NixiEppException::config("$command not sent: the client is busy with another command (a logger or signal handler must not send commands on the same client)");
+        }
+        $this->busy = true;
+        try {
+            return $this->send($this->transport, $command, $inner, $extension, $secrets);
+        } finally {
+            $this->busy = false;
+        }
+    }
+
+    /** @param list<string> $secrets */
+    private function send(Transport $transport, string $command, string $inner, string $extension, array $secrets): Response
+    {
         $clTRID = $this->nextClTRID();
         $xml = Xml::command($inner, $extension, $clTRID);
         $secrets = [...$this->o->secrets(), $this->password, ...$secrets];
         $start = hrtime(true);
         $raw = null;
         try {
-            $this->transport->writeFrame($xml, $this->o->readTimeout);
-            $raw = $this->transport->readFrame($this->o->readTimeout);
+            $transport->writeFrame($xml, $this->o->readTimeout);
+            $raw = $transport->readFrame($this->o->readTimeout);
             $res = Response::parse($raw);
         } catch (\Throwable $e) {
             if (!$e instanceof NixiEppException || $e->kind !== NixiEppException::VALIDATION) {
@@ -259,7 +287,8 @@ final class Session
         if ($res->clTRID !== $clTRID) {
             $this->inStep = false;
             $got = $res->clTRID === null ? 'no clTRID' : 'clTRID "' . Validate::clip($res->clTRID) . '"';
-            $err = NixiEppException::protocol("$command: the answer carries $got instead of \"$clTRID\"; the session is out of step and was not used further", $clTRID);
+            // The error carries the answer's own clTRID (none, here), never the one we sent.
+            $err = NixiEppException::protocol("$command: the answer carries $got instead of \"$clTRID\"; the session is out of step and was not used further", $res->clTRID);
             $this->logError($command, $clTRID, $err, $xml, $raw, $secrets, $start);
             throw $err;
         }
@@ -284,7 +313,7 @@ final class Session
             $reasons = array_map(static fn (string $r): string => Mask::text($r, $secrets), $res->reasons);
             $text = $command . ' failed: ' . Mask::text($res->message !== '' ? $res->message : 'error', $secrets)
                 . ($reasons !== [] ? ' (' . implode('; ', $reasons) . ')' : '') . " [EPP {$res->code}]";
-            throw new NixiEppException(NixiEppException::COMMAND, $text, NixiEppException::isRetryableEppCode($res->code), $res->code, $clTRID, $res->svTRID, $reasons);
+            throw new NixiEppException(NixiEppException::COMMAND, $text, NixiEppException::isRetryableEppCode($res->code), $res->code, $res->clTRID, $res->svTRID, $reasons);
         }
         return $res;
     }
@@ -316,8 +345,12 @@ final class Session
         if (!$this->inStep) {
             throw NixiEppException::protocol('hello not sent: the session is out of step; call connect() again');
         }
+        if ($this->busy) {
+            throw NixiEppException::config('hello not sent: the client is busy with another command (a logger or signal handler must not send commands on the same client)');
+        }
         $start = hrtime(true);
         $raw = null;
+        $this->busy = true;
         try {
             $this->transport->writeFrame(Xml::hello(), $this->o->readTimeout);
             $raw = $this->transport->readFrame($this->o->readTimeout);
@@ -328,6 +361,8 @@ final class Session
                 $this->log(['type' => 'error', 'command' => 'hello', 'kind' => $e->kind, 'message' => $e->getMessage(), 'ms' => self::ms($start)]);
             }
             throw $e;
+        } finally {
+            $this->busy = false;
         }
         $this->greeting = $greeting;
         if ($this->o->logger !== null) {
@@ -339,7 +374,7 @@ final class Session
     /** <logout> when in step, then close. Never throws; safe to call twice. */
     public function close(): void
     {
-        if ($this->transport === null) {
+        if ($this->transport === null || $this->busy) {
             return;
         }
         $loggedOut = false;

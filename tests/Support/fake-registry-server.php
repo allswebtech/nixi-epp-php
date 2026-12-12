@@ -5,9 +5,11 @@ declare(strict_types=1);
 /*
  * The fake .IN registry: real RFC 5734 framing over real TLS on 127.0.0.1, never anything else.
  * The handshake requires a client certificate signed by the test client CA (a rogue one is
- * refused). Serves one connection at a time and exits when its parent closes stdin.
+ * refused), and the login must match the certificate's common name. Several sessions are served
+ * at once; the process exits when its parent closes stdin.
  *
- *   php fake-registry-server.php --cert F --key F --ca F --state DIR --clid ID --pw PW [--ext a,b] [--tls12]
+ *   php fake-registry-server.php --cert F --key F --ca F --state DIR --clid ID --pw PW
+ *       [--clid2 ID --pw2 PW] [--ext a,b] [--tls12] [--idle SECONDS]
  *
  * Prints "PORT <n>" once listening. Steering: <state>/control.json holds a list of directives,
  * each consumed by the next command it applies to ("on": command name, optional):
@@ -25,7 +27,7 @@ require __DIR__ . '/FakeRegistry.php';
 
 use AllsWeb\NixiEpp\Tests\Support\FakeRegistry;
 
-$o = getopt('', ['cert:', 'key:', 'ca:', 'state:', 'clid:', 'pw:', 'ext::', 'tls12']);
+$o = getopt('', ['cert:', 'key:', 'ca:', 'state:', 'clid:', 'pw:', 'clid2::', 'pw2::', 'ext::', 'tls12', 'idle::']);
 foreach (['cert', 'key', 'ca', 'state', 'clid', 'pw'] as $k) {
     if (!is_string($o[$k] ?? null) || $o[$k] === '') {
         fwrite(STDERR, "missing --$k\n");
@@ -35,7 +37,12 @@ foreach (['cert', 'key', 'ca', 'state', 'clid', 'pw'] as $k) {
 $ext = isset($o['ext']) && is_string($o['ext'])
     ? array_values(array_filter(explode(',', $o['ext'])))
     : [FakeRegistry::NS_SECDNS, FakeRegistry::NS_RGP, FakeRegistry::NS_IDN, FakeRegistry::NS_FEE, FakeRegistry::NS_LAUNCH];
-$registry = new FakeRegistry($o['clid'], $o['pw'], $o['state'], $ext);
+$accounts = [$o['clid'] => $o['pw']];
+if (is_string($o['clid2'] ?? null) && is_string($o['pw2'] ?? null)) {
+    $accounts[$o['clid2']] = $o['pw2'];
+}
+$idle = isset($o['idle']) && is_string($o['idle']) ? (float) $o['idle'] : 0.0;
+$registry = new FakeRegistry($accounts, $o['state'], $ext);
 
 $ctx = stream_context_create(['ssl' => [
     'local_cert' => $o['cert'],
@@ -87,14 +94,19 @@ function directive(string $state, string $command): ?array
 
 function writeAll($conn, string $data): bool
 {
-    while ($data !== '') {
-        $n = @fwrite($conn, $data);
-        if ($n === false || $n === 0) {
-            return false;
+    stream_set_blocking($conn, true);
+    try {
+        while ($data !== '') {
+            $n = @fwrite($conn, $data);
+            if ($n === false || $n === 0) {
+                return false;
+            }
+            $data = substr($data, $n);
         }
-        $data = substr($data, $n);
+        return true;
+    } finally {
+        stream_set_blocking($conn, false);
     }
-    return true;
 }
 
 function frame(string $xml): string
@@ -102,38 +114,10 @@ function frame(string $xml): string
     return pack('N', strlen($xml) + 4) . $xml;
 }
 
-function readFrame($conn): ?string
-{
-    $read = static function (int $n) use ($conn): ?string {
-        $buf = '';
-        while (strlen($buf) < $n) {
-            $c = @fread($conn, $n - strlen($buf));
-            if ($c === false || $c === '') {
-                if (feof($conn) || stream_get_meta_data($conn)['timed_out']) {
-                    return null;
-                }
-                continue;
-            }
-            $buf .= $c;
-        }
-        return $buf;
-    };
-    $h = $read(4);
-    if ($h === null) {
-        return null;
-    }
-    $len = unpack('N', $h)[1];
-    if ($len < 4 || $len > 4194304) {
-        return null;
-    }
-    return $len === 4 ? '' : $read($len - 4);
-}
-
 function commandName(DOMDocument $doc): string
 {
-    $root = $doc->documentElement;
     $first = null;
-    foreach ($root?->childNodes ?? [] as $n) {
+    foreach ($doc->documentElement?->childNodes ?? [] as $n) {
         if ($n instanceof DOMElement) {
             $first = $n;
             break;
@@ -162,117 +146,171 @@ function commandName(DOMDocument $doc): string
             break;
         }
     }
-    $type = $obj === null ? 'unknown' : substr((string) $obj->prefix, 0, 16);
-    return $type . ':' . $verb->localName;
+    return ($obj === null ? 'unknown' : substr((string) $obj->prefix, 0, 16)) . ':' . $verb->localName;
 }
 
+/**
+ * Answers one frame. Returns false when the connection must close.
+ *
+ * @param array{loggedIn: bool, peerCn: ?string, clid: ?string} $session
+ */
+function answer($conn, string $xml, array &$session, FakeRegistry $registry, string $state): bool
+{
+    $doc = new DOMDocument();
+    $command = @$doc->loadXML($xml) ? commandName($doc) : 'unparsable';
+    file_put_contents($state . '/log.jsonl', json_encode(['command' => $command, 'xml' => $xml]) . "\n", FILE_APPEND);
+    $clTRID = null;
+    if ($command !== 'unparsable') {
+        $x = new DOMXPath($doc);
+        $x->registerNamespace('e', FakeRegistry::NS_EPP);
+        $t = trim((string) $x->evaluate('string(/e:epp/e:command/e:clTRID)'));
+        $clTRID = $t === '' ? null : $t;
+    }
+    $d = directive($state, $command);
+    $do = $d['do'] ?? null;
+    switch ($do) {
+        case 'close':
+            return false;
+        case 'silent':
+            return true;
+        case 'oversize':
+            writeAll($conn, pack('N', 5 * 1048576));
+            return false;
+        case 'bad_length':
+            writeAll($conn, pack('N', 2));
+            return false;
+        case 'garbage':
+            writeAll($conn, frame('this is not xml <'));
+            return true;
+        case 'doctype':
+            writeAll($conn, frame('<?xml version="1.0"?><!DOCTYPE epp [<!ENTITY x SYSTEM "file:///etc/passwd">]><epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><result code="1000"><msg>&x;</msg></result><trID><clTRID>' . FakeRegistry::esc((string) $clTRID) . '</clTRID><svTRID>X</svTRID></trID></response></epp>'));
+            return true;
+    }
+    if ($command === 'unparsable') {
+        return writeAll($conn, frame(FakeRegistry::response(2001, null)));
+    }
+    if ($do === 'code') {
+        $code = (int) $d['code'];
+        writeAll($conn, frame(FakeRegistry::response($code, $clTRID, '', '', '', $d['msg'] ?? null)));
+        return $code < 2500;
+    }
+    if ($do === 'no_cltrid') {
+        return writeAll($conn, frame(FakeRegistry::response((int) ($d['code'] ?? 2001), null)));
+    }
+    if ($do === 'echo_secret') {
+        preg_match_all('#<(?:\w+:)?(?:pw|newPW)>(.*?)</(?:\w+:)?(?:pw|newPW)>#s', $xml, $m);
+        $secret = htmlspecialchars_decode(end($m[1]) ?: '', ENT_QUOTES | ENT_XML1);
+        $e = FakeRegistry::esc($secret);
+        $extra = '<extValue><value><domain:authInfo xmlns:domain="' . FakeRegistry::NS_DOMAIN . '"><domain:pw>' . $e . '</domain:pw></domain:authInfo></value><reason>authInfo ' . $e . ' is not valid</reason></extValue>';
+        return writeAll($conn, frame(FakeRegistry::response(2005, $clTRID, '', '', $extra, 'Parameter value syntax error: ' . $secret)));
+    }
+    try {
+        $out = $registry->handle($doc, $session, $clTRID);
+    } catch (Throwable $e) {
+        $out = ['xml' => FakeRegistry::response(2400, $clTRID, '', '', '', 'fake registry: ' . $e->getMessage()), 'close' => false];
+    }
+    $xmlOut = $out['xml'];
+    if ($do === 'wrong_cltrid') {
+        $xmlOut = str_replace('<clTRID>' . FakeRegistry::esc((string) $clTRID) . '</clTRID>', '<clTRID>SOMEONE-ELSE-1</clTRID>', $xmlOut);
+    }
+    if ($do === 'slow') {
+        usleep((int) $d['ms'] * 1000);
+    }
+    if ($do === 'trickle') {
+        foreach (str_split(frame($xmlOut)) as $byte) {
+            if (!writeAll($conn, $byte)) {
+                return false;
+            }
+            usleep((int) $d['ms'] * 1000);
+        }
+        return true;
+    }
+    if ($do === 'partial') {
+        $f = frame($xmlOut);
+        writeAll($conn, substr($f, 0, intdiv(strlen($f), 2)));
+        return true;
+    }
+    return writeAll($conn, frame($xmlOut)) && !$out['close'];
+}
+
+/** @var array<int, array{sock: resource, buf: string, session: array{loggedIn: bool, peerCn: ?string, clid: ?string}, seen: float}> $conns */
+$conns = [];
+$nextId = 1;
 while (true) {
     if (parentGone()) {
         exit(0);
     }
-    $conn = @stream_socket_accept($server, 0.5);
-    if ($conn === false) {
-        continue; // timeout, or a handshake the server refused (rogue certificate)
+    $read = [$server];
+    foreach ($conns as $c) {
+        $read[] = $c['sock'];
     }
-    stream_set_timeout($conn, 60);
-    $params = stream_context_get_params($conn);
-    $peer = $params['options']['ssl']['peer_certificate'] ?? null;
-    $peerInfo = $peer ? openssl_x509_parse($peer) : null;
-    $session = ['loggedIn' => false, 'peerCn' => is_array($peerInfo) ? ($peerInfo['subject']['CN'] ?? null) : null];
-
-    if (!writeAll($conn, frame($registry->greeting()))) {
-        fclose($conn);
+    $w = $e = null;
+    if (@stream_select($read, $w, $e, 0, 200000) === false) {
+        usleep(50000);
         continue;
     }
-    while (($xml = readFrame($conn)) !== null) {
-        $doc = new DOMDocument();
-        $command = @$doc->loadXML($xml) ? commandName($doc) : 'unparsable';
-        file_put_contents($o['state'] . '/log.jsonl', json_encode(['command' => $command, 'xml' => $xml]) . "\n", FILE_APPEND);
-        $clTRID = null;
-        if ($command !== 'unparsable') {
-            $x = new DOMXPath($doc);
-            $x->registerNamespace('e', FakeRegistry::NS_EPP);
-            $t = trim((string) $x->evaluate('string(/e:epp/e:command/e:clTRID)'));
-            $clTRID = $t === '' ? null : $t;
-        }
-        $d = directive($o['state'], $command);
-        $do = $d['do'] ?? null;
-        if ($do === 'close') {
-            break;
-        }
-        if ($do === 'silent') {
-            continue;
-        }
-        if ($do === 'oversize') {
-            writeAll($conn, pack('N', 5 * 1048576));
-            break;
-        }
-        if ($do === 'bad_length') {
-            writeAll($conn, pack('N', 2));
-            break;
-        }
-        if ($do === 'garbage') {
-            writeAll($conn, frame('this is not xml <'));
-            continue;
-        }
-        if ($do === 'doctype') {
-            writeAll($conn, frame('<?xml version="1.0"?><!DOCTYPE epp [<!ENTITY x SYSTEM "file:///etc/passwd">]><epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><result code="1000"><msg>&x;</msg></result><trID><clTRID>' . FakeRegistry::esc((string) $clTRID) . '</clTRID><svTRID>X</svTRID></trID></response></epp>'));
-            continue;
-        }
-        if ($command === 'unparsable') {
-            writeAll($conn, frame(FakeRegistry::response(2001, null)));
-            continue;
-        }
-        if ($do === 'code') {
-            $code = (int) $d['code'];
-            writeAll($conn, frame(FakeRegistry::response($code, $clTRID, '', '', '', $d['msg'] ?? null)));
-            if ($code >= 2500) {
-                break;
+    foreach ($read as $sock) {
+        if ($sock === $server) {
+            $conn = @stream_socket_accept($server, 2);
+            if ($conn === false) {
+                continue; // a handshake the server refused (rogue certificate) or a timeout
             }
+            $params = stream_context_get_params($conn);
+            $peer = $params['options']['ssl']['peer_certificate'] ?? null;
+            $info = $peer ? openssl_x509_parse($peer) : null;
+            stream_set_blocking($conn, false);
+            if (!writeAll($conn, frame($registry->greeting()))) {
+                @fclose($conn);
+                continue;
+            }
+            $conns[$nextId++] = ['sock' => $conn, 'buf' => '', 'session' => ['loggedIn' => false, 'peerCn' => is_array($info) ? ($info['subject']['CN'] ?? null) : null, 'clid' => null], 'seen' => microtime(true)];
             continue;
         }
-        if ($do === 'no_cltrid') {
-            writeAll($conn, frame(FakeRegistry::response((int) ($d['code'] ?? 2001), null)));
-            continue;
-        }
-        if ($do === 'echo_secret') {
-            preg_match_all('#<(?:\w+:)?pw>(.*?)</(?:\w+:)?pw>#s', $xml, $m);
-            $secret = htmlspecialchars_decode(end($m[1]) ?: '', ENT_QUOTES | ENT_XML1);
-            $e = FakeRegistry::esc($secret);
-            $extra = '<extValue><value><domain:authInfo xmlns:domain="' . FakeRegistry::NS_DOMAIN . '"><domain:pw>' . $e . '</domain:pw></domain:authInfo></value><reason>authInfo ' . $e . ' is not valid</reason></extValue>';
-            writeAll($conn, frame(FakeRegistry::response(2005, $clTRID, '', '', $extra, 'Parameter value syntax error: ' . $secret)));
-            continue;
-        }
-        try {
-            $answer = $registry->handle($doc, $session, $clTRID);
-        } catch (Throwable $e) {
-            $answer = ['xml' => FakeRegistry::response(2400, $clTRID, '', '', '', 'fake registry: ' . $e->getMessage()), 'close' => false];
-        }
-        $out = $answer['xml'];
-        if ($do === 'wrong_cltrid') {
-            $out = str_replace('<clTRID>' . FakeRegistry::esc((string) $clTRID) . '</clTRID>', '<clTRID>SOMEONE-ELSE-1</clTRID>', $out);
-        }
-        if ($do === 'slow') {
-            usleep((int) $d['ms'] * 1000);
-        }
-        if ($do === 'trickle') {
-            foreach (str_split(frame($out)) as $byte) {
-                if (!writeAll($conn, $byte)) {
+        foreach ($conns as $id => &$c) {
+            if ($c['sock'] !== $sock) {
+                continue;
+            }
+            $closed = false;
+            // Drain everything readable, including what OpenSSL holds decrypted.
+            while (true) {
+                $chunk = @fread($sock, 65536);
+                if ($chunk === false || $chunk === '') {
+                    $closed = feof($sock);
                     break;
                 }
-                usleep((int) $d['ms'] * 1000);
+                $c['buf'] .= $chunk;
             }
-            continue;
-        }
-        if ($do === 'partial') {
-            $f = frame($out);
-            writeAll($conn, substr($f, 0, intdiv(strlen($f), 2)));
-            continue;
-        }
-        writeAll($conn, frame($out));
-        if ($answer['close']) {
+            $c['seen'] = microtime(true);
+            while (strlen($c['buf']) >= 4) {
+                $len = unpack('N', substr($c['buf'], 0, 4))[1];
+                if ($len < 4 || $len > 4194304) {
+                    $closed = true;
+                    break;
+                }
+                if (strlen($c['buf']) < $len) {
+                    break;
+                }
+                $xml = substr($c['buf'], 4, $len - 4);
+                $c['buf'] = substr($c['buf'], $len);
+                if (!answer($sock, $xml, $c['session'], $registry, $o['state'])) {
+                    $closed = true;
+                    break;
+                }
+            }
+            if ($closed) {
+                @fclose($sock);
+                unset($conns[$id]);
+            }
             break;
         }
+        unset($c);
     }
-    @fclose($conn);
+    if ($idle > 0) {
+        foreach ($conns as $id => $c) {
+            if (microtime(true) - $c['seen'] > $idle) {
+                @fclose($c['sock']);
+                unset($conns[$id]);
+            }
+        }
+    }
 }

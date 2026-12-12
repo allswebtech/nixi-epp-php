@@ -16,6 +16,7 @@ final class TransferResult extends Result
     public function __construct(
         Result $r,
         public readonly string $name,
+        public readonly string $uname,
         public readonly ?string $trStatus,
         public readonly ?string $reID,
         public readonly ?string $reDate,

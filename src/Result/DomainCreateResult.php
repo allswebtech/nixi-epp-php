@@ -15,6 +15,7 @@ final class DomainCreateResult extends Result
     public function __construct(
         Result $r,
         public readonly string $name,
+        public readonly string $uname,
         public readonly ?string $crDate,
         public readonly ?string $exDate,
         public readonly Dates $date,
