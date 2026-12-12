@@ -21,8 +21,12 @@ The first release, 1.0.0.
   role in `contacts`, every one in `contactList`, the Unicode name `uname` and the IDN table), create (DNSSEC, fee, idn-1.0 table), renew with
   `curExpDate`, update, delete, restore and the restore report (rgp-1.0), transfer request, query,
   approve, reject and cancel.
-- Domain helpers: `setNameservers()`, `setLock()`, `setContacts()` (the exact set per role),
-  `getAuthCode()`, `resetAuthCode()`.
+- Domain helpers: `setNameservers()` (reads the current name servers with hosts="del" and sends only
+  the real additions and removals, compared without case, trailing dot or IDN form), `setLock()`,
+  `setContacts()` (the exact set per role), `getAuthCode()`, `resetAuthCode()`.
+- Registry reasons are read from `<result><value><msg>` (the .IN Registry's form) and from
+  `<extValue><reason>`. Names in results are the ones sent, never an echoed U-label (the registry
+  echoes them garbled).
 - Session safety: a strict `clTRID` check on every answer (an answer without ours is never given ours);
   2500–2502 end the session; a session the registry closed while idle is noticed before a command is
   written into it; `withSession()` cannot be nested; a command sent from inside a command is refused.

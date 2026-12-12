@@ -565,8 +565,14 @@ Glue must be the name server's public address. Use the address your name server 
 Create the host with its addresses: `host->create('ns1.example.in', ['<public IPv4>'])`, or in
 `setNameservers()` pass `['name' => 'ns1.example.in', 'addrs' => [...]]`.
 
-**`command: domain:create failed: ... (idn table ... invalid for this tld) [EPP 2004]`**
-On OT&E the registry refused an IDN table under `.in`. Internationalised names belong under `.भारत`.
+**`command: domain:create failed: ... (idn table hin_deva invalid for this tld) [EPP 2004]`**
+On OT&E the registry refused the IDN table under `.in` (the table `hi` is the registry's `hin_deva`).
+See the IDN question in the [FAQ](#faq).
+
+**`command: domain:create failed: ... (invalid idn "à¤ªà¤°..." for table "hin_deva") [EPP 2004]`**
+The label holds a character the table does not allow (on OT&E: Devanagari digits). The registry quotes
+the name garbled (UTF-8 read as Latin-1); the library never relies on an echoed U-label, so results
+still carry the name you sent and its `uname`.
 
 **`command: contact:delete failed: ... (object ... is still in use) [EPP 2305]`**
 A domain still names the contact. A deleted domain keeps its contacts while it is in `pendingDelete`
@@ -619,13 +625,13 @@ without an `ote` label, never holds more than four sessions at once, tries exact
 and deletes what it created at the end.
 
 It needs PHP 8.1 or newer with `openssl` and `dom`, on a server whose IP is whitelisted for OT&E. It
-needs no Composer and no `vendor/` folder. Copy the repository with its tests (the Composer package
-leaves them out), for example:
+needs no Composer and no `vendor/` folder. Run it from a **git clone** of this repository: the
+Composer package and a plain `git archive` leave `tests/` out (it is export-ignored), so the suite is
+not in them.
 
 ```bash
 git clone https://github.com/allswebtech/nixi-epp-php.git
-# or, from a clone: the package files plus tests/
-mkdir nixi-epp && git archive HEAD | tar -x -C nixi-epp && git archive --prefix=tests/ HEAD:tests | tar -x -C nixi-epp
+cd nixi-epp-php
 ```
 
 Then set the variables and run it:
@@ -708,8 +714,14 @@ to the registry.
 Yes. Pass the name in Unicode when PHP's `intl` extension is installed (it is converted to its `xn--`
 form with the UTS #46 rules), or pass the `xn--` form yourself. Give `idnTable` on create (for example
 `hi`); the library then sends the idn-1.0 extension with the table and the Unicode name. Results carry
-`uname`, the Unicode form, with or without `intl`. On OT&E the registry refused an IDN table under
-`.in` (2004), so register internationalised names under `.भारत`.
+`uname`, the Unicode form, with or without `intl`.
+
+Measured on OT&E (12 Dec 2026): under `.in`, the table `hi` is refused with 2004 "idn table hin_deva
+invalid for this tld". Under `.भारत` (`xn--h2brj9c`), `hi` is accepted as a table, and a label that held
+Devanagari digits (`परीक्षा०८३४०२`) was refused with 2004 "invalid idn ... for table hin_deva". Use
+Devanagari letters for a `.भारत` label. A Unicode label under `.in` without the idn extension is being
+measured (OT&E live suite step S13.4). The registry echoes U-labels garbled (UTF-8 read as Latin-1), so
+this library never takes a name from an echo: results keep the A-label you sent and compute `uname`.
 
 **What is the difference between OT&E and production?**
 OT&E is the registry's test system: same commands, nothing real, its own password, certificate and IP
