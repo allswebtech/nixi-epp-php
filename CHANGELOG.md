@@ -43,6 +43,12 @@ The first release, 1.0.0.
   records, fees; name server addresses must be public unicast (no documentation, private, loopback,
   link-local, multicast or other special-use address), and a host inside .in needs glue.
 - Masking of passwords and auth codes in logs, errors and debug output, in every XML-escaped form.
+  Secrets are held in objects that show only `***` (print_r, var_dump, var_export), and exceptions
+  carry no call arguments in their traces, also on PHP 8.1.
+- Only the configured CA is trusted: an empty `capath` keeps php.ini's `openssl.capath` out.
+- Answers with an unbound namespace prefix are refused. A U-label must keep the LDH hyphen rules.
+- Key or certificate material without its PEM header is named as such, and never echoed.
+- `allowDocumentationAddresses`: a test-only option (with a host override) for documentation glue.
 - Certificates and keys as a path, a PEM string or a one-line base64-encoded PEM; a value that is none of
   these is refused by its name and length only.
 - `NixiEppClient::generateAuthCode()` and `generateContactId()`, from a secure random source.

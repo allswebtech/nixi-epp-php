@@ -48,7 +48,7 @@ final class FakeRegistry
      * @param array<string, string> $accounts password by client id; the first one owns the seeded objects
      * @param list<string> $ext
      */
-    public function __construct(public array $accounts, public string $state, public array $ext)
+    public function __construct(public array $accounts, public string $state, public array $ext, string $seed = '')
     {
         $me = (string) array_key_first($accounts);
         $now = time();
@@ -59,6 +59,31 @@ final class FakeRegistry
         $this->domains['incoming-example.in']['statuses'] = ['pendingTransfer'];
         $this->queue($me, 'Transfer requested.', $this->trnData('incoming-example.in'), $now - 7200);
         $this->queue($me, 'Domain auto-renewed.', '', $now - 3600);
+        if ($seed === 'readme') {
+            $this->seedReadme($me, $now);
+        }
+    }
+
+    /** What the README's examples assume the registrar's account holds. */
+    private function seedReadme(string $me, int $now): void
+    {
+        foreach (['example_7k2q9zbd', 'example_owner2', 'example_tech0001', 'example_oldtech1'] as $id) {
+            $this->contacts[$id] = ['id' => $id, 'clID' => $me, 'name' => 'Asha Rao', 'org' => 'Example Pvt Ltd', 'street' => ['12 MG Road'], 'city' => 'Bengaluru',
+                'sp' => 'Karnataka', 'pc' => '560001', 'cc' => 'IN', 'voice' => '+91.8012345678', 'email' => 'asha@example.in', 'authInfo' => 'Contact-Auth-1', 'crDate' => $now - 86400 * 400];
+        }
+        foreach (['ns1.example.net', 'ns2.example.net', 'ns3.example.net'] as $h) {
+            $this->hosts[$h] = ['name' => $h, 'addrs' => [], 'clID' => $me, 'crDate' => $now - 86400 * 400];
+        }
+        $d = $this->newDomain('example.in', $me, 'example_7k2q9zbd', $now - 86400 * 400, $now + 86400 * 330, 'Example-Auth-1');
+        $d['contacts'] = ['admin' => ['example_7k2q9zbd'], 'tech' => ['example_7k2q9zbd', 'example_oldtech1'], 'billing' => ['example_7k2q9zbd']];
+        $d['ns'] = ['ns1.example.net', 'ns2.example.net'];
+        $this->domains['example.in'] = $d;
+        $this->domains['example-transfer.in'] = $this->newDomain('example-transfer.in', self::OTHER, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'code-from-the-owner');
+        foreach (['example-away1.in', 'example-away2.in'] as $n) {
+            $this->domains[$n] = $this->newDomain($n, $me, 'example_7k2q9zbd', $now - 86400 * 400, $now + 86400 * 330, 'Away-Auth-1');
+            $this->domains[$n]['transfer'] = ['status' => 'pending', 'reID' => self::OTHER, 'reDate' => $now - 3600, 'acID' => $me, 'acDate' => $now + 86400 * 5];
+            $this->domains[$n]['statuses'] = ['pendingTransfer'];
+        }
     }
 
     private function queue(string $clid, string $msg, string $data, ?int $at = null): void

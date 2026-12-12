@@ -9,7 +9,7 @@ declare(strict_types=1);
  * at once; the process exits when its parent closes stdin.
  *
  *   php fake-registry-server.php --cert F --key F --ca F --state DIR --clid ID --pw PW
- *       [--clid2 ID --pw2 PW] [--ext a,b] [--tls12] [--idle SECONDS]
+ *       [--clid2 ID --pw2 PW] [--ext a,b] [--tls12] [--idle SECONDS] [--seed readme]
  *
  * Prints "PORT <n>" once listening. Steering: <state>/control.json holds a list of directives,
  * each consumed by the next command it applies to ("on": command name, optional):
@@ -28,7 +28,7 @@ require __DIR__ . '/FakeRegistry.php';
 
 use AllsWeb\NixiEpp\Tests\Support\FakeRegistry;
 
-$o = getopt('', ['cert:', 'key:', 'ca:', 'state:', 'clid:', 'pw:', 'clid2::', 'pw2::', 'ext::', 'tls12', 'idle::']);
+$o = getopt('', ['cert:', 'key:', 'ca:', 'state:', 'clid:', 'pw:', 'clid2::', 'pw2::', 'ext::', 'tls12', 'idle::', 'seed::']);
 foreach (['cert', 'key', 'ca', 'state', 'clid', 'pw'] as $k) {
     if (!is_string($o[$k] ?? null) || $o[$k] === '') {
         fwrite(STDERR, "missing --$k\n");
@@ -43,7 +43,7 @@ if (is_string($o['clid2'] ?? null) && is_string($o['pw2'] ?? null)) {
     $accounts[$o['clid2']] = $o['pw2'];
 }
 $idle = isset($o['idle']) && is_string($o['idle']) ? (float) $o['idle'] : 0.0;
-$registry = new FakeRegistry($accounts, $o['state'], $ext);
+$registry = new FakeRegistry($accounts, $o['state'], $ext, isset($o['seed']) && is_string($o['seed']) ? $o['seed'] : '');
 
 $ctx = stream_context_create(['ssl' => [
     'local_cert' => $o['cert'],
