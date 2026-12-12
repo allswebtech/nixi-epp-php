@@ -25,16 +25,18 @@ test('validation: domain names: LDH, lower-cased, two or three labels ending in 
 });
 
 test('validation: internationalised names are converted with ext-intl, or refused with what to do', function () {
+    // The Unicode form of an A-label needs no extension (RFC 3492 decoder).
+    eq('भारत.in', Validate::unicode('xn--h2brj9c.in'));
+    eq('ns1.भारत.in', Validate::unicode('NS1.xn--h2brj9c.in'));
+    eq('plain.in', Validate::unicode('plain.in'));
     if (function_exists('idn_to_ascii')) {
         eq('xn--h2brj9c.in', Validate::domainName('भारत.in'));
         eq('xn--h2brj9c.co.in', Validate::domainName('भारत.CO.in'));
         eq('ns1.xn--h2brj9c.in', Validate::hostName('ns1.भारत.in'));
-        eq('भारत.in', Validate::unicode('xn--h2brj9c.in'));
         throwsKind(fn () => Validate::domainName("a\u{200D}b.in"), NixiEppException::VALIDATION, 'not a valid internationalised');
     } else {
         throwsKind(fn () => Validate::domainName('भारत.in'), NixiEppException::VALIDATION, 'install the PHP intl extension');
         throwsKind(fn () => Validate::hostName('ns1.भारत.in'), NixiEppException::VALIDATION, 'xn--');
-        eq(null, Validate::unicode('xn--h2brj9c.in'));
     }
 });
 

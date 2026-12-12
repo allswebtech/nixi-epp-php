@@ -67,13 +67,10 @@ test('commands: an internationalised domain is created with its IDN table (idn-1
     $reg->clearLog();
     $r = $c->domain->create(['name' => 'xn--h2brj9c.in', 'registrant' => $id, 'contacts' => [], 'idnTable' => 'hi']);
     eq('xn--h2brj9c.in', $r->name);
+    eq('भारत.in', $r->uname);
     $xml = $reg->log()[0]['xml'];
     contains('<idn:table>hi</idn:table>', $xml);
-    if (function_exists('idn_to_utf8')) {
-        contains('<idn:uname>भारत.in</idn:uname>', $xml);
-    } else {
-        notContains('<idn:uname>', $xml);
-    }
+    contains('<idn:uname>भारत.in</idn:uname>', $xml, 'with or without ext-intl');
     eq([], AllsWeb\NixiEpp\Tests\Support\Schema::errors($xml));
     throwsKind(fn () => $c->domain->create(['name' => 'plain.in', 'registrant' => $id, 'contacts' => [], 'idnTable' => 'hi']), NixiEppException::VALIDATION, 'only for an internationalised name');
     $c->close();

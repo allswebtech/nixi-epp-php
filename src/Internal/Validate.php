@@ -96,7 +96,8 @@ final class Validate
                 return $out;
             }
         }
-        return Punycode::toUnicode($ascii);
+        // Lower case first, as intl's UTS 46 mapping does for ASCII labels.
+        return Punycode::toUnicode(self::lower($ascii));
     }
 
     /**
