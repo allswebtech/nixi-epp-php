@@ -12,7 +12,9 @@ Key facts:
 - At most 10 concurrent sessions per registrar; idle sessions end after 30 seconds (send hello()); isConnected() notices a session the registry closed, and nothing is sent on it.
 - Renew with a stale curExpDate is refused with EPP 2004 (measured on OT&E), so a retried renew never charges twice. After a lost create answer, retry; a 2302 on a domain whose info says sponsored means the first create worked.
 - OT&E live suite (opt-in, never production): `php tests/ote/run.php` with NIXI_OTE_* environment variables; writes report.json and a masked transcript.
-- Extensions used: secDNS-1.1, rgp-1.0, fee-0.7, idn-1.0.
+- Extensions used: secDNS-1.1, rgp-1.0, fee-0.7, idn-1.0. Zones: .in (and .co.in and the other second-level zones) and .भारत (xn--h2brj9c).
+- Name server (glue) addresses must be public unicast: documentation, private, loopback, link-local, multicast and other special-use addresses are refused (the registry answers 2306). A host inside .in or .भारत needs at least one address (the registry answers 2308 "requires glue").
+- The registry keeps contact ids in lower case; ->id of a created contact is its form. Fees come in INR (OT&E: 500 for create, renew and transfer, 1500 for a restore, class "standard").
 
 Key API:
 
@@ -38,7 +40,7 @@ $client->domain->delete('example.in'); $client->domain->restore('example.in'); $
 $client->domain->transferRequest('example.in', ['authInfo' => '...']); // transferQuery, transferApprove, transferReject, transferCancel
 $client->domain->setNameservers('example.in', ['ns1.example.net', 'ns2.example.net']); // setLock, setContacts, getAuthCode, resetAuthCode
 $client->contact->create([...]); // check, info, update, delete
-$client->host->create('ns1.example.in', ['203.0.113.10']); // check, info, update, delete, ensure, setAddresses
+$client->host->create('ns1.example.in', ['<public IPv4 of the name server>']); // check, info, update, delete, ensure, setAddresses
 $client->poll->request(); $client->poll->ack($id);
 $client->hello(); $client->health(); $client->changePassword('...'); $client->close();
 $client->withSession(fn (NixiEppClient $c) => $c->domain->check(['example.in']));

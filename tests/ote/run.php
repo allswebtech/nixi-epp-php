@@ -16,6 +16,7 @@ declare(strict_types=1);
 namespace AllsWeb\NixiEpp\Tests\Ote;
 
 use AllsWeb\NixiEpp\Greeting;
+use AllsWeb\NixiEpp\Internal\Validate;
 use AllsWeb\NixiEpp\NixiEppClient;
 use AllsWeb\NixiEpp\NixiEppException;
 use AllsWeb\NixiEpp\Result\Result;
@@ -214,6 +215,8 @@ final class Suite
     private int $transferWait;
     private string $idnTable;
     private int $readTimeout;
+    /** @var list<string> glue addresses for S05, from NIXI_OTE_GLUE_IPV4 and NIXI_OTE_GLUE_IPV6 */
+    private array $glue;
     private string $stamp;
     private string $out;
     private string $transcript;
@@ -258,6 +261,9 @@ final class Suite
         $this->transferWait = (int) (getenv('NIXI_OTE_TRANSFER_WAIT') ?: 0);
         $this->idnTable = (string) (getenv('NIXI_OTE_IDN_TABLE') ?: 'hi');
         $this->readTimeout = (int) (getenv('NIXI_OTE_READ_TIMEOUT') ?: 60);
+        // The registry refuses documentation addresses as glue (OT&E: 2306), so S05 needs real
+        // public addresses of a name server you control; it is skipped without them.
+        $this->glue = array_values(array_filter([(string) getenv('NIXI_OTE_GLUE_IPV4'), (string) getenv('NIXI_OTE_GLUE_IPV6')], static fn (string $ip): bool => $ip !== ''));
 
         $started = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $this->stamp = $started->format('YmdHis');
@@ -541,6 +547,14 @@ final class Suite
         if (is_string($auth)) {
             $this->step('S04.4', 'domain:info with authInfo', ['ok' => true, 'check' => fn ($r) => $r->authInfo === $auth ?: 'authInfo differs'], fn () => $this->a()->domain->info($d1, ['authInfo' => $auth]));
         }
+        // What another registrar sees: no auth code without it, a refusal with a wrong one, the
+        // domain and its auth code with the right one.
+        $aid = $this->a['id'];
+        $this->step('S04.8', 'B domain:info (no authInfo)', ['ok' => true, 'check' => fn ($r) => (strcasecmp((string) $r->clID, $aid) === 0 && $r->authInfo === null && !$r->sponsored) ?: "clID {$r->clID}, authInfo " . ($r->authInfo === null ? 'absent' : 'RETURNED')], fn () => $this->b()->domain->info($d1));
+        $this->step('S04.9', 'B domain:info (wrong authInfo)', ['refused' => [2202, 2201]], fn () => $this->b()->domain->info($d1, ['authInfo' => 'Wrong-Code-1']));
+        if (is_string($auth)) {
+            $this->step('S04.10', 'B domain:info (right authInfo)', ['ok' => true, 'check' => fn ($r) => (strcasecmp((string) $r->clID, $aid) === 0 && $r->authInfo === $auth) ?: "clID {$r->clID}, authInfo " . ($r->authInfo === null ? 'absent' : 'differs')], fn () => $this->b()->domain->info($d1, ['authInfo' => $auth]));
+        }
         $nons = $this->createDomain('S04.5', 'co.in');
         if ($nons !== null) {
             $i = $this->step('S04.6', 'domain:info (no NS)', ['ok' => true], fn () => $this->a()->domain->info($nons));
@@ -573,14 +587,26 @@ final class Suite
         if ($d1 === null) {
             return;
         }
+        if ($this->glue === []) {
+            $this->note('S05', 'skipped: set NIXI_OTE_GLUE_IPV4 (and NIXI_OTE_GLUE_IPV6) to public addresses of a name server you control; the registry refuses documentation addresses (2306) and a host inside .in without glue (2308)');
+            return;
+        }
+        $glue = $this->glue;
         $h = "ns1.$d1";
-        $made = $this->step('S05.1', 'host:create (in-zone, v4+v6)', ['ok' => true], fn () => $this->a()->host->create($h, ['192.0.2.53', '2001:db8::53']));
+        $label = count($glue) === 2 ? 'v4+v6' : (str_contains($glue[0], ':') ? 'v6' : 'v4');
+        $made = $this->step('S05.1', "host:create (in-zone, $label)", ['ok' => true], fn () => $this->a()->host->create($h, $glue));
         if ($made['res'] !== null) {
             $this->report['created']['A']['hosts'][] = $h;
         }
-        $this->step('S05.2', 'host:info', ['ok' => true, 'check' => fn ($r) => (in_array('192.0.2.53', $r->addrs, true) && in_array('2001:db8::53', $r->addrs, true)) ?: 'addrs ' . implode(',', $r->addrs)], fn () => $this->a()->host->info($h));
-        $this->step('S05.3', 'host:update addrs', ['ok' => true], fn () => $this->a()->host->setAddresses($h, ['192.0.2.54', '2001:db8::53']));
-        $this->step('S05.4', 'host:info', ['ok' => true, 'check' => fn ($r) => (in_array('192.0.2.54', $r->addrs, true) && !in_array('192.0.2.53', $r->addrs, true)) ?: 'addrs ' . implode(',', $r->addrs)], fn () => $this->a()->host->info($h));
+        $same = static fn (array $want, array $got): bool => array_diff($want, $got) === [] && array_diff($got, $want) === [];
+        $this->step('S05.2', 'host:info', ['ok' => true, 'check' => fn ($r) => $same(array_map([Validate::class, 'canonicalIp'], $glue), $r->addrs) ?: 'addrs ' . implode(',', $r->addrs)], fn () => $this->a()->host->info($h));
+        if (count($glue) === 2) {
+            $first = [Validate::canonicalIp($glue[0])];
+            $this->step('S05.3', 'host:update addrs', ['ok' => true], fn () => $this->a()->host->setAddresses($h, $first));
+            $this->step('S05.4', 'host:info', ['ok' => true, 'check' => fn ($r) => $same($first, $r->addrs) ?: 'addrs ' . implode(',', $r->addrs)], fn () => $this->a()->host->info($h));
+        } else {
+            $this->note('S05.3', 'address change skipped: it needs both NIXI_OTE_GLUE_IPV4 and NIXI_OTE_GLUE_IPV6');
+        }
         $this->step('S05.5', 'domain:update NS (child host)', ['ok' => true], fn () => $this->a()->domain->setNameservers($d1, [$h, $this->nsExt[0]]));
         $this->step('S05.6', 'domain:info', ['ok' => true, 'check' => fn ($r) => in_array($h, $r->nameservers, true) ?: 'NS ' . implode(',', $r->nameservers)], fn () => $this->a()->domain->info($d1));
     }
@@ -800,26 +826,30 @@ final class Suite
             $this->note('S13', 'idn-1.0 not offered by the greeting');
             return;
         }
-        // The registry guide documents IDN create (onboarding §5.3). A Devanagari name, unique per run.
+        // The registry guide documents IDN create (onboarding §5.3). A Devanagari name, unique per
+        // run, under .in and under .भारत. OT&E refused it under .in (2004 "idn table hin_deva invalid
+        // for this tld"), so each create is recorded, and only the info of a created name is checked.
         $digits = '';
         foreach (str_split(substr($this->stamp, -6)) as $d) {
             $digits .= mb_chr_(0x966 + (int) $d);
         }
         $label = 'परीक्षा' . $digits;
-        $idn = "$label.in";
-        // Without ext-intl the library takes only the A-label (xn--...): give it that form then.
-        $name = function_exists('idn_to_ascii') ? $idn : punycode($label) . '.in';
-        if ($name !== $idn) {
-            $this->note('S13', "ext-intl is not installed: the IDN name is sent as its A-label $name");
-        }
         $this->needContacts();
         $tech = $this->ctx['tech'] ?? null;
-        $r = $this->step('S13.1', "domain:create IDN (table {$this->idnTable})", ['ok' => true], fn () => $this->a()->domain->create(['name' => $name, 'idnTable' => $this->idnTable, 'registrant' => $this->ctx['registrant'] ?? '', 'contacts' => ['admin' => $tech, 'tech' => $tech, 'billing' => $tech]]));
-        if ($r['res'] === null) {
-            return;
+        foreach ([[1, 'in', 'in'], [3, 'भारत', 'xn--h2brj9c']] as [$n, $tld, $aTld]) {
+            $idn = "$label.$tld";
+            // Without ext-intl the library takes only the A-label (xn--...): give it that form then.
+            $name = function_exists('idn_to_ascii') ? $idn : punycode($label) . ".$aTld";
+            if ($name !== $idn) {
+                $this->note("S13.$n", "ext-intl is not installed: the IDN name is sent as its A-label $name");
+            }
+            $r = $this->step("S13.$n", "domain:create IDN .$tld (table {$this->idnTable})", ['record' => true], fn () => $this->a()->domain->create(['name' => $name, 'idnTable' => $this->idnTable, 'registrant' => $this->ctx['registrant'] ?? '', 'contacts' => ['admin' => $tech, 'tech' => $tech, 'billing' => $tech]]));
+            if ($r['res'] === null) {
+                continue;
+            }
+            $this->report['created']['A']['domains'][] = $r['res']->name;
+            $this->step('S13.' . ($n + 1), "domain:info IDN .$tld", ['ok' => true, 'check' => fn ($x) => $x->uname === $idn ?: "uname {$x->uname}"], fn () => $this->a()->domain->info($name));
         }
-        $this->report['created']['A']['domains'][] = $r['res']->name;
-        $this->step('S13.2', 'domain:info IDN', ['ok' => true, 'check' => fn ($x) => $x->uname === $idn ?: "uname {$x->uname}"], fn () => $this->a()->domain->info($name));
     }
 
     private function s14(): void
@@ -942,6 +972,7 @@ final class Suite
             foreach ($created['contacts'] as $id) {
                 $r = $this->step("clean.$label", 'contact:delete', ['record' => true], static fn () => $slot->live()->contact->delete($id));
                 if ($r['err'] !== null) {
+                    // Expected (OT&E: 2305): a domain in pendingDelete keeps its contacts until it is purged.
                     $this->report['leftovers'][] = "$label contact $id: {$r['err']->getMessage()} (a contact of a domain in pendingDelete stays until the registry purges it)";
                 }
             }

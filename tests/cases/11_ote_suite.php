@@ -83,14 +83,22 @@ test('ote suite: refuses the production host, a host without an "ote" label, and
 test('ote suite: every scenario passes against the fake registry, with a report and a masked transcript', function () {
     $reg = new Registry(['idle' => 1.5]);
     $out = Files::tempDir('ote-run');
-    $r = oteRun(oteEnv($reg, $out) + ['NIXI_OTE_ALLOW_PASSWORD_CHANGE' => '1', 'NIXI_OTE_IDLE_SECONDS' => '8']);
+    // Public addresses that nothing connects to (a root server operator's block): the registry refuses documentation addresses.
+    $r = oteRun(oteEnv($reg, $out) + ['NIXI_OTE_ALLOW_PASSWORD_CHANGE' => '1', 'NIXI_OTE_IDLE_SECONDS' => '8', 'NIXI_OTE_GLUE_IPV4' => '198.41.0.4', 'NIXI_OTE_GLUE_IPV6' => '2001:503:ba3e::2:30']);
     eq(0, $r['exit'], "exit code; output:\n" . $r['out'] . $r['err']);
     $report = json_decode((string) file_get_contents("$out/report.json"), true);
     ok(is_array($report), 'report.json is JSON');
     eq(0, $report['summary']['failed'], 'failed steps');
     $ids = array_column($report['steps'], 'id');
-    foreach (['S01.1', 'S02.6', 'S03.2', 'S04.4', 'S05.6', 'S06.11', 'S07.4', 'S08.12', 'S08.17', 'S09.A', 'S09.B', 'S10.8', 'S11.4', 'S12.4', 'S13.2', 'S14.4', 'S15.4', 'S16.1', 'clean.A', 'clean.B'] as $id) {
+    foreach (['S01.1', 'S02.6', 'S03.2', 'S04.4', 'S04.8', 'S04.9', 'S04.10', 'S05.4', 'S05.6', 'S06.11', 'S07.4', 'S08.12', 'S08.17', 'S09.A', 'S09.B', 'S10.8', 'S10.16', 'S11.4', 'S12.4', 'S13.1', 'S13.4', 'S14.4', 'S15.4', 'S16.1', 'clean.A', 'clean.B'] as $id) {
         ok(in_array($id, $ids, true), "step $id ran");
+    }
+    $byId = array_column($report['steps'], null, 'id');
+    eq(2004, $byId['S13.1']['code'], 'an IDN table under .in is refused, as on OT&E');
+    // As on OT&E: a renewed or restored domain stays in pendingDelete, so its contacts cannot go yet.
+    ok($report['leftovers'] !== [], 'leftovers are listed');
+    foreach ($report['leftovers'] as $l) {
+        ok(str_contains($l, 'contact') && str_contains($l, 'EPP 2305'), "expected leftover: $l");
     }
     foreach ($report['steps'] as $s) {
         eq(['id', 'command', 'expected', 'code', 'msg', 'reason', 'kind', 'ms', 'pass', 'note'], array_keys($s), 'step fields');
@@ -117,10 +125,11 @@ test('ote suite: every scenario passes against the fake registry, with a report 
 test('ote suite: NIXI_OTE_ONLY runs the named scenarios and their setup only', function () {
     $reg = registry();
     $out = Files::tempDir('ote-only');
-    $r = oteRun(oteEnv($reg, $out) + ['NIXI_OTE_ONLY' => 's03']);
+    $r = oteRun(oteEnv($reg, $out) + ['NIXI_OTE_ONLY' => 's03,S05']);
     eq(0, $r['exit'], $r['out'] . $r['err']);
     $report = json_decode((string) file_get_contents("$out/report.json"), true);
     $ids = array_values(array_unique(array_map(static fn (array $s): string => explode('.', $s['id'])[0], $report['steps'])));
-    eq(['setup', 'S03', 'clean'], $ids);
+    eq(['setup', 'S03', 'S05', 'clean'], $ids);
+    contains('NIXI_OTE_GLUE_IPV4', $r['out'], 'S05 says what it needs when no glue is given');
     eq([], $report['leftovers'], 'cleanup removed what the run created');
 });

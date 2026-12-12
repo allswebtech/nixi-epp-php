@@ -33,8 +33,10 @@ The first release, 1.0.0.
   parallel worker of yours between check and create counts as existing) and `setAddresses()`.
 - Poll: `request()` (with the transfer a message is about) and `ack()`.
 - `NixiEppException` with `kind`, `retryable`, `eppCode`, `clTRID`, `svTRID` and `reasons`.
-- Validation before sending: domain and host names (with IDN conversion through ext-intl), contact ids,
-  phones, ASCII-only postal addresses, auth codes, calendar dates, periods, DS records, fees.
+- Validation before sending: domain and host names under .in and .भारत (with IDN conversion through
+  ext-intl), contact ids, phones, ASCII-only postal addresses, auth codes, calendar dates, periods, DS
+  records, fees; name server addresses must be public unicast (no documentation, private, loopback,
+  link-local, multicast or other special-use address), and a host inside .in needs glue.
 - Masking of passwords and auth codes in logs, errors and debug output, in every XML-escaped form.
 - Certificates and keys as a path, a PEM string or a one-line base64-encoded PEM; a value that is none of
   these is refused by its name and length only.

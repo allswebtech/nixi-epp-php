@@ -54,14 +54,15 @@ A Node.js library with the same API: [nixi-epp for Node.js](https://github.com/a
   offline before connecting. Every command carries a `clTRID` that is checked on every answer; after a
   timeout, a broken frame, or a wrong or missing `clTRID`, the session sends nothing more. A session the
   registry has closed (30 seconds idle) is noticed before a command is written into it.
-- **Checks before sending**: domain names (two or three labels ending in `.in`; internationalised names
-  converted to their `xn--` form), contact ids, `+CC.NUMBER` phones, ASCII-only postal addresses, auth
-  codes, real calendar dates, periods of 1 to 10 years. A mistake costs no registry round trip.
+- **Checks before sending**: domain names (two or three labels ending in `.in` or `.भारत`;
+  internationalised names converted to their `xn--` form), contact ids, `+CC.NUMBER` phones, ASCII-only
+  postal addresses, auth codes, real calendar dates, periods of 1 to 10 years, name server addresses
+  (public unicast only) and glue for hosts inside `.in`. A mistake costs no registry round trip.
 - **No secrets in logs or errors**: passwords and auth codes are masked at any depth, even when the
   registry quotes them back.
 - **Small and fast**: zero dependencies; the package is 59 files and about 90 KB zipped, this README
   included; about 2 ms to load; one login for any number of commands.
-- **Tested offline**: 115 tests against a fake registry over real mutual TLS, every command validated
+- **Tested offline**: 120 tests against a fake registry over real mutual TLS, every command validated
   against the IETF XML schemas, PHPStan at its strictest level, PHP 8.1 to 8.6. An opt-in
   [OT&E live suite](#ote-live-suite) runs the same scenarios against your own OT&E account.
 
@@ -238,7 +239,7 @@ Creating a client opens nothing; a wrong option throws a `config` error at once.
 
 ```php
 $greeting = $client->connect();   // Greeting: serverId, serverDate, objURIs, extURIs
-$client->hello();                 // keeps an idle session alive (the registry ends it after 30 s)
+$client->hello();                 // keeps an idle session alive (the registry ends it after 30 s; 30.1 s on OT&E)
 $client->changePassword('New-Pass-2027');   // Result: logs in again with <newPW>; store the new password
 $client->isConnected();           // true while logged in, in step, and not closed by the registry
 $client->close();                 // logout when in step, then close; safe to call twice
@@ -267,7 +268,7 @@ instead of being mixed into the session. Use one client per worker, or one per p
 $r = $client->domain->check(['example.in', 'example.co.in']);
 $r->available('example.in');                 // true, false, or null when not answered
 $r = $client->domain->check(['example.in'], ['fee' => ['command' => 'create', 'years' => 1]]);
-echo $r->domains[0]->fee?->total, ' ', $r->domains[0]->fee?->currency;   // "9.99 USD" (strings, never floats)
+echo $r->domains[0]->fee?->total, ' ', $r->domains[0]->fee?->currency;   // "500.00 INR" (strings, never floats); ->class "standard"
 
 // Info
 $d = $client->domain->info('example.in');    // ['hosts' => 'all'|'del'|'sub'|'none', 'authInfo' => '...']
@@ -290,13 +291,13 @@ $created = $client->domain->create([
     'nameservers' => ['ns1.example.net', 'ns2.example.net'],   // the host objects must exist
     // 'authInfo' => '...',  generated when left out
     // 'dsData'   => [['keyTag' => 12345, 'alg' => 13, 'digestType' => 2, 'digest' => '49FD46E6...']],
-    // 'fee'      => ['amount' => '9.99', 'currency' => 'USD'],   // needed for premium prices
+    // 'fee'      => ['amount' => '500.00', 'currency' => 'INR'],   // needed for premium prices
 ]);
 $created->authInfo;     // store it: it is the transfer code
 $created->pending;      // true when the registry answered 1001 (it finishes later)
 
 // An internationalised name: pass it in Unicode (needs ext-intl) or as xn--, with the registry's IDN table
-$client->domain->create(['name' => 'भारत.in', 'idnTable' => 'hi', 'registrant' => '...', 'contacts' => [...]]);
+$client->domain->create(['name' => 'उदाहरण.भारत', 'idnTable' => 'hi', 'registrant' => '...', 'contacts' => [...]]);
 
 // Renew: curExpDate is the current expiry day, so a retried renew cannot charge twice
 $info = $client->domain->info('example.in');
@@ -339,7 +340,7 @@ $client->domain->transferCancel('example.in');    // as the gaining registrar
 // Name servers to exactly this list; missing host objects are created first
 $r = $client->domain->setNameservers('example.in', [
     'ns1.example.net',
-    ['name' => 'ns1.example.in', 'addrs' => ['203.0.113.10']],   // a host inside .in needs its glue IPs
+    ['name' => 'ns1.example.in', 'addrs' => ['203.0.113.10']],   // a host inside .in needs glue: its real public IP
 ]);
 $r->added; $r->removed; $r->hostsCreated; $r->changed();
 
@@ -409,7 +410,18 @@ $client->contact->delete('EXAMPLE_7K2Q9ZBD4M');
 Postal fields must be plain ASCII: the registry refuses other characters in the international address
 (EPP 2005), so the library refuses them first and names the field.
 
+The registry keeps contact ids in lower case: `create(['id' => 'EXAMPLE_7K2Q9ZBD4M', ...])` answers
+`example_7k2q9zbd4m`, and `->id` is the registry's form. Store that one. Ids are compared without case
+everywhere in the library (`setContacts()` sees `EXAMPLE_1` and `example_1` as the same contact).
+
 ### Hosts (name servers)
+
+The addresses below (`203.0.113.x`, `2001:db8::x`) are documentation examples: put your name server's
+real public addresses there. The registry refuses documentation, private, loopback, link-local,
+multicast and other special-use addresses as glue (OT&E answers 2306 "forbidden by rule ... Reserved
+for TEST-NET-1"), so the library refuses them first and names the field. A host inside `.in` or
+`.भारत` (`ns1.example.in`) needs at least one address (OT&E: 2308 "requires glue"); a host elsewhere
+(`ns1.example.net`) takes none. An address you remove may be anything.
 
 ```php
 $client->host->check(['ns1.example.in']);
@@ -418,7 +430,7 @@ $client->host->create('ns1.example.net');                                    // 
 $client->host->info('ns1.example.in')->addrs;
 $client->host->update('ns1.example.in', ['add' => ['addrs' => ['203.0.113.11']], 'rem' => ['addrs' => ['203.0.113.10']]]);
 $client->host->setAddresses('ns1.example.in', ['203.0.113.11']);   // exactly this list
-$client->host->ensure(['ns1.example.net', 'ns2.example.net']);     // ->created, ->existing
+$client->host->ensure(['ns1.example.net', 'ns2.example.net']);     // ->created, ->existing (hosts elsewhere only)
 $client->host->delete('ns1.example.in');
 ```
 
@@ -543,8 +555,22 @@ or `docker-php-ext-install intl`), or pass the name's `xn--` form.
 
 **`command: domain:renew failed: Parameter value range error [EPP 2004]`**
 `curExpDate` must be the current expiry day. A retried renew sends the old day and is refused with 2004
-(measured on OT&E; there is no reason text), which is how the registry stops a double charge: read
-`info()` again and check `date->exDate` before retrying.
+(OT&E's reason: "cannot renew example.in - incorrect expiry date: 2028-12-12 ... vs 2027-12-12"), which
+is how the registry stops a double charge: read `info()` again and check `date->exDate` before retrying.
+
+**`validation: addrs[0] 192.0.2.53 is a documentation address ...`** / EPP 2306 "forbidden by rule"
+Glue must be the name server's public address. Use the address your name server answers on.
+
+**`validation: ns1.example.in is inside a zone of the .IN Registry, so it needs at least one IP address`** / EPP 2308 "requires glue"
+Create the host with its addresses: `host->create('ns1.example.in', ['<public IPv4>'])`, or in
+`setNameservers()` pass `['name' => 'ns1.example.in', 'addrs' => [...]]`.
+
+**`command: domain:create failed: ... (idn table ... invalid for this tld) [EPP 2004]`**
+On OT&E the registry refused an IDN table under `.in`. Internationalised names belong under `.भारत`.
+
+**`command: contact:delete failed: ... (object ... is still in use) [EPP 2305]`**
+A domain still names the contact. A deleted domain keeps its contacts while it is in `pendingDelete`
+(the redemption period), so delete the contact after the registry has purged the domain.
 
 **`protocol: ... not sent: the session ended (the registry closed the connection ...)`**
 The registry ends a session after 30 seconds without a command. Nothing was sent. Call `connect()`
@@ -621,6 +647,7 @@ php tests/ote/run.php
 | `NIXI_OTE_PREFIX` | `OTE` | starts the clTRIDs and the contact ids |
 | `NIXI_OTE_OUT` | `./ote-report-<time>` | folder for `report.json` and `transcript.log` |
 | `NIXI_OTE_ONLY` | all | scenario ids to run, for example `S03,S07` |
+| `NIXI_OTE_GLUE_IPV4`, `NIXI_OTE_GLUE_IPV6` | (none: S05 is skipped) | public addresses of a name server you control, for the glue host of S05; the registry refuses documentation addresses |
 | `NIXI_OTE_ALLOW_PASSWORD_CHANGE` | off | `1` runs S15: change A's password and change it back |
 | `NIXI_OTE_IDLE_SECONDS` | `45` | how long S14 waits for the registry to close an idle session |
 | `NIXI_OTE_TRANSFER_WAIT` | `0` | seconds to wait for the registry to approve a transfer, when the losing registrar cannot |
@@ -628,16 +655,20 @@ php tests/ote/run.php
 | `NIXI_OTE_READ_TIMEOUT` | `60` | seconds to wait for each answer |
 
 The scenarios: S01 greeting and login of both accounts; S02 contacts; S03 domain check; S04 domain
-create and info; S05 an in-zone host with IPv4 and IPv6; S06 name servers, lock, contact and auth code
+create, info, and what account B sees with no, a wrong and the right auth code; S05 an in-zone host
+with your glue addresses; S06 name servers, lock, contact and auth code
 changes; S07 renew, a renew with the old `curExpDate` (must be refused) and a 2-year renew; S08 a
 transfer from A to B with a wrong code, a reject, an approve and a cancel; S09 the message queues;
-S10 deletes inside and after the add grace period and a restore; S11 fees; S12 DNSSEC; S13 an IDN name;
+S10 deletes inside and after the add grace period and a restore; S11 fees; S12 DNSSEC; S13 an IDN name
+under `.in` and under `.भारत` (each create is recorded, since OT&E refused the table under `.in`);
 S14 three sessions at once and the idle timeout; S16 one wrong-password login on B; then the cleanup;
 S15 (password change) runs last, only when allowed. Names look like `ote-<time>-<n>.in`.
 
 Each line printed is `PASS`, `FAIL` or `NOTE` (recorded only). `report.json` lists every step with
 `id`, `command`, `expected`, `code`, `msg`, `reason`, `kind`, `ms` and `pass`; `transcript.log` holds
-every command and answer with passwords and auth codes masked. The exit code is 0 when every step
+every command and answer with passwords and auth codes masked. Contacts of a domain that the cleanup
+left in `pendingDelete` cannot be deleted yet (2305): they are listed as leftovers, which is expected.
+The exit code is 0 when every step
 passed, 1 when one failed and 2 when the suite refused to start. If S15 stops halfway, it prints which
 password is in force, and the temporary one is in `password-recovery.txt` (mode 600) in the report folder.
 
@@ -670,13 +701,15 @@ accredited registrars register and manage `.in` domains. This library is a PHP c
 Both are run by the .IN Registry. `example.in` is a second-level name; `example.co.in` is under one of the
 registry's second-level zones (`co.in`, `net.in`, `org.in`, `firm.in`, `gen.in`, `ind.in` and others).
 The commands are the same for both: the library accepts any name of two or three labels ending in `.in`
-and leaves the zone rules to the registry.
+or `.भारत` (the registry's internationalised top-level domain, `xn--h2brj9c`) and leaves the zone rules
+to the registry.
 
 **Can I register internationalised (IDN) names?**
 Yes. Pass the name in Unicode when PHP's `intl` extension is installed (it is converted to its `xn--`
 form with the UTS #46 rules), or pass the `xn--` form yourself. Give `idnTable` on create (for example
 `hi`); the library then sends the idn-1.0 extension with the table and the Unicode name. Results carry
-`uname`, the Unicode form, with or without `intl`.
+`uname`, the Unicode form, with or without `intl`. On OT&E the registry refused an IDN table under
+`.in` (2004), so register internationalised names under `.भारत`.
 
 **What is the difference between OT&E and production?**
 OT&E is the registry's test system: same commands, nothing real, its own password, certificate and IP
