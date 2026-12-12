@@ -1,0 +1,668 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AllsWeb\NixiEpp\Tests\Support;
+
+/**
+ * The state and the answers of the fake .IN registry. Only ever listens on 127.0.0.1.
+ *
+ * Tests steer it with directives in <state>/control.json, consumed one per command (each may
+ * name the command it waits for with "on"), and read every frame it received in <state>/log.jsonl.
+ */
+final class FakeRegistry
+{
+    public const NS_EPP = 'urn:ietf:params:xml:ns:epp-1.0';
+    public const NS_DOMAIN = 'urn:ietf:params:xml:ns:domain-1.0';
+    public const NS_CONTACT = 'urn:ietf:params:xml:ns:contact-1.0';
+    public const NS_HOST = 'urn:ietf:params:xml:ns:host-1.0';
+    public const NS_SECDNS = 'urn:ietf:params:xml:ns:secDNS-1.1';
+    public const NS_RGP = 'urn:ietf:params:xml:ns:rgp-1.0';
+    public const NS_FEE = 'urn:ietf:params:xml:ns:fee-0.7';
+    public const NS_IDN = 'urn:ietf:params:xml:ns:idn-1.0';
+    public const NS_LAUNCH = 'urn:ietf:params:xml:ns:launch-1.0';
+    public const OTHER = 'other_in';
+
+    /** @var array<string, array<string, mixed>> */
+    public array $domains = [];
+    /** @var array<string, array<string, mixed>> */
+    public array $contacts = [];
+    /** @var array<string, array<string, mixed>> */
+    public array $hosts = [];
+    /** @var list<array{id: string, date: string, msg: string, data: string}> */
+    public array $queue = [];
+    private int $roid = 1000;
+    private int $msgId = 41;
+
+    /** @param list<string> $ext */
+    public function __construct(public string $clid, public string $pw, public string $state, public array $ext)
+    {
+        $now = time();
+        $this->contacts['OTHER_1'] = ['id' => 'OTHER_1', 'clID' => self::OTHER, 'name' => 'Other Owner', 'cc' => 'IN', 'email' => 'other@example.in', 'voice' => '+91.1111111111', 'authInfo' => 'Other-Contact1', 'crDate' => $now];
+        $this->domains['foreign.in'] = $this->newDomain('foreign.in', self::OTHER, 'OTHER_1', $now - 86400 * 400, $now + 86400 * 330, 'Foreign-Auth1');
+        $this->domains['incoming.in'] = $this->newDomain('incoming.in', $clid, 'OTHER_1', $now - 86400 * 400, $now + 86400 * 330, 'Incoming-Auth1');
+        $this->domains['incoming.in']['transfer'] = ['status' => 'pending', 'reID' => self::OTHER, 'reDate' => $now - 3600, 'acID' => $clid, 'acDate' => $now + 86400 * 5];
+        $this->domains['incoming.in']['statuses'] = ['pendingTransfer'];
+        $this->queue[] = ['id' => (string) ++$this->msgId, 'date' => self::iso($now - 7200), 'msg' => 'Transfer requested.',
+            'data' => '<domain:trnData xmlns:domain="' . self::NS_DOMAIN . '"><domain:name>incoming.in</domain:name><domain:trStatus>pending</domain:trStatus><domain:reID>' . self::OTHER . '</domain:reID><domain:reDate>' . self::iso($now - 3600) . '</domain:reDate><domain:acID>' . $clid . '</domain:acID><domain:acDate>' . self::iso($now + 86400 * 5) . '</domain:acDate></domain:trnData>'];
+        $this->queue[] = ['id' => (string) ++$this->msgId, 'date' => self::iso($now - 3600), 'msg' => 'Domain auto-renewed.', 'data' => ''];
+    }
+
+    /** @return array<string, mixed> */
+    private function newDomain(string $name, string $clid, string $registrant, int $cr, int $ex, string $auth): array
+    {
+        return ['name' => $name, 'roid' => 'D' . (++$this->roid) . '-IN', 'clID' => $clid, 'registrant' => $registrant, 'contacts' => [],
+            'ns' => [], 'statuses' => ['ok'], 'crDate' => $cr, 'exDate' => $ex, 'authInfo' => $auth, 'ds' => [], 'rgp' => [], 'transfer' => null];
+    }
+
+    public static function iso(int $t): string
+    {
+        return gmdate('Y-m-d\TH:i:s', $t) . '.0Z';
+    }
+
+    public function greeting(): string
+    {
+        $ext = '';
+        foreach ($this->ext as $e) {
+            $ext .= '<extURI>' . $e . '</extURI>';
+        }
+        return '<?xml version="1.0" encoding="UTF-8" standalone="no"?><epp xmlns="' . self::NS_EPP . '"><greeting>'
+            . '<svID>nixi EPP Server - test</svID><svDate>' . self::iso(time()) . '</svDate><svcMenu><version>1.0</version><lang>en</lang>'
+            . '<objURI>' . self::NS_DOMAIN . '</objURI><objURI>' . self::NS_CONTACT . '</objURI><objURI>' . self::NS_HOST . '</objURI>'
+            . ($ext !== '' ? '<svcExtension>' . $ext . '</svcExtension>' : '') . '</svcMenu>'
+            . '<dcp><access><all/></access><statement><purpose><admin/><prov/></purpose><recipient><ours/><public/></recipient><retention><stated/></retention></statement></dcp>'
+            . '</greeting></epp>';
+    }
+
+    public static function esc(string $s): string
+    {
+        return htmlspecialchars($s, ENT_QUOTES | ENT_XML1, 'UTF-8');
+    }
+
+    private const MESSAGES = [
+        1000 => 'Command completed successfully', 1001 => 'Command completed successfully; action pending',
+        1300 => 'Command completed successfully; no messages', 1301 => 'Command completed successfully; ack to dequeue',
+        1500 => 'Command completed successfully; ending session', 2001 => 'Command syntax error', 2002 => 'Command use error',
+        2003 => 'Required parameter missing', 2004 => 'Parameter value range error', 2005 => 'Parameter value syntax error',
+        2101 => 'Unimplemented command', 2200 => 'Authentication error', 2201 => 'Authorization error',
+        2202 => 'Invalid authorization information', 2300 => 'Object pending transfer', 2301 => 'Object not pending transfer',
+        2302 => 'Object exists', 2303 => 'Object does not exist', 2304 => 'Object status prohibits operation',
+        2305 => 'Object association prohibits operation', 2306 => 'Parameter value policy error',
+        2307 => 'Unimplemented object service', 2308 => 'Data management policy violation', 2400 => 'Command failed',
+        2500 => 'Command failed; server closing connection', 2501 => 'Authentication error; server closing connection',
+        2502 => 'Session limit exceeded; server closing connection',
+    ];
+
+    public static function response(int $code, ?string $clTRID, string $resData = '', string $ext = '', string $extra = '', ?string $msg = null): string
+    {
+        return '<?xml version="1.0" encoding="UTF-8" standalone="no"?><epp xmlns="' . self::NS_EPP . '"><response>'
+            . '<result code="' . $code . '"><msg>' . self::esc($msg ?? self::MESSAGES[$code] ?? 'Result') . '</msg>' . $extra . '</result>'
+            . ($resData !== '' && !str_starts_with($resData, '<msgQ') ? '<resData>' . $resData . '</resData>' : $resData)
+            . ($ext !== '' ? '<extension>' . $ext . '</extension>' : '')
+            . '<trID>' . ($clTRID !== null ? '<clTRID>' . self::esc($clTRID) . '</clTRID>' : '') . '<svTRID>SV-' . bin2hex(random_bytes(6)) . '</svTRID></trID>'
+            . '</response></epp>';
+    }
+
+    /**
+     * Answers one command.
+     *
+     * @param array{loggedIn: bool, peerCn: ?string} $session
+     * @return array{xml: string, close: bool}
+     */
+    public function handle(\DOMDocument $doc, array &$session, ?string $clTRID): array
+    {
+        $x = new \DOMXPath($doc);
+        foreach (['e' => self::NS_EPP, 'domain' => self::NS_DOMAIN, 'contact' => self::NS_CONTACT, 'host' => self::NS_HOST, 'secDNS' => self::NS_SECDNS, 'rgp' => self::NS_RGP, 'fee' => self::NS_FEE] as $p => $u) {
+            $x->registerNamespace($p, $u);
+        }
+        if ($x->query('/e:epp/e:hello')->length > 0) {
+            return ['xml' => $this->greeting(), 'close' => false];
+        }
+        $cmd = $x->query('/e:epp/e:command/*[1]')->item(0);
+        if (!$cmd instanceof \DOMElement) {
+            return ['xml' => self::response(2001, $clTRID), 'close' => false];
+        }
+        $verb = $cmd->localName;
+        if ($verb === 'login') {
+            return ['xml' => $this->login($x, $session, $clTRID), 'close' => false];
+        }
+        if (!$session['loggedIn']) {
+            return ['xml' => self::response(2002, $clTRID, '', '', '', 'Command use error: not logged in'), 'close' => false];
+        }
+        if ($verb === 'logout') {
+            $session['loggedIn'] = false;
+            return ['xml' => self::response(1500, $clTRID), 'close' => true];
+        }
+        if ($verb === 'poll') {
+            return ['xml' => $this->poll($cmd, $clTRID), 'close' => false];
+        }
+        $obj = $x->query('*[1]', $cmd)->item(0);
+        if (!$obj instanceof \DOMElement) {
+            return ['xml' => self::response(2001, $clTRID), 'close' => false];
+        }
+        $ns = $obj->namespaceURI;
+        try {
+            $xml = match (true) {
+                $ns === self::NS_DOMAIN => $this->domain($verb, $cmd, $obj, $x, $clTRID),
+                $ns === self::NS_CONTACT => $this->contact($verb, $obj, $x, $clTRID),
+                $ns === self::NS_HOST => $this->host($verb, $obj, $x, $clTRID),
+                default => self::response(2307, $clTRID),
+            };
+        } catch (EppFault $f) {
+            $xml = self::response($f->eppCode, $clTRID, '', '', $f->extra, $f->getMessage() !== '' ? $f->getMessage() : null);
+        }
+        return ['xml' => $xml, 'close' => false];
+    }
+
+    /** @param array{loggedIn: bool, peerCn: ?string} $session */
+    private function login(\DOMXPath $x, array &$session, ?string $clTRID): string
+    {
+        $clid = trim((string) $x->evaluate('string(/e:epp/e:command/e:login/e:clID)'));
+        $pw = (string) $x->evaluate('string(/e:epp/e:command/e:login/e:pw)');
+        if ($session['loggedIn']) {
+            return self::response(2002, $clTRID, '', '', '', 'Command use error: already logged in');
+        }
+        if ($session['peerCn'] !== null && strcasecmp($session['peerCn'], $clid) !== 0) {
+            return self::response(2200, $clTRID, '', '', '', 'clID provided does not match certificate commonName field');
+        }
+        if ($clid !== $this->clid || $pw !== $this->pw) {
+            return self::response(2200, $clTRID, '', '', '', 'Authentication error');
+        }
+        foreach ($x->query('/e:epp/e:command/e:login/e:svcs/e:svcExtension/e:extURI') as $e) {
+            if (!in_array(trim($e->textContent), $this->ext, true)) {
+                return self::response(2307, $clTRID, '', '', '', 'Unimplemented extension ' . trim($e->textContent));
+            }
+        }
+        $session['loggedIn'] = true;
+        return self::response(1000, $clTRID, '<msgQ count="' . count($this->queue) . '" id="' . ($this->queue[0]['id'] ?? '0') . '"/>');
+    }
+
+    private function poll(\DOMElement $cmd, ?string $clTRID): string
+    {
+        $op = $cmd->getAttribute('op');
+        if ($op === 'req') {
+            if ($this->queue === []) {
+                return self::response(1300, $clTRID);
+            }
+            $m = $this->queue[0];
+            return self::response(1301, $clTRID, '<msgQ count="' . count($this->queue) . '" id="' . $m['id'] . '"><qDate>' . $m['date'] . '</qDate><msg>' . self::esc($m['msg']) . '</msg></msgQ>'
+                . ($m['data'] !== '' ? '<resData>' . $m['data'] . '</resData>' : ''));
+        }
+        if ($op === 'ack') {
+            $id = $cmd->getAttribute('msgID');
+            foreach ($this->queue as $i => $m) {
+                if ($m['id'] === $id) {
+                    array_splice($this->queue, $i, 1);
+                    return self::response(1000, $clTRID, '<msgQ count="' . count($this->queue) . '" id="' . $id . '"/>');
+                }
+            }
+            return self::response(2303, $clTRID, '', '', '', 'Message not found');
+        }
+        return self::response(2005, $clTRID);
+    }
+
+    private static function text(\DOMXPath $x, string $q, \DOMNode $ctx): string
+    {
+        return trim((string) $x->evaluate('string(' . $q . ')', $ctx));
+    }
+
+    /** @return list<string> */
+    private static function texts(\DOMXPath $x, string $q, \DOMNode $ctx): array
+    {
+        $out = [];
+        foreach ($x->query($q, $ctx) as $n) {
+            $out[] = trim($n->textContent);
+        }
+        return $out;
+    }
+
+    /** @param array<string, mixed> $d */
+    private function sponsor(array $d): void
+    {
+        if ($d['clID'] !== $this->clid) {
+            throw new EppFault(2201, 'Authorization error: not the sponsoring registrar');
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function domainOf(string $name): array
+    {
+        if (!isset($this->domains[$name])) {
+            throw new EppFault(2303, 'Object does not exist: domain object not found using ' . $name);
+        }
+        return $this->domains[$name];
+    }
+
+    private function feeChk(\DOMXPath $x, \DOMElement $cmd): string
+    {
+        $ext = $x->query('../e:extension/fee:check', $cmd)->item(0);
+        if ($ext === null || !in_array(self::NS_FEE, $this->ext, true)) {
+            return '';
+        }
+        $out = '<fee:chkData xmlns:fee="' . self::NS_FEE . '">';
+        foreach ($x->query('fee:domain', $ext) as $d) {
+            $name = self::text($x, 'fee:name', $d);
+            $command = self::text($x, 'fee:command', $d);
+            $period = self::text($x, 'fee:period', $d);
+            $fees = str_starts_with($name, 'premium')
+                ? '<fee:fee description="Registration fee" refundable="1" grace-period="P5D">100.00</fee:fee><fee:fee description="Premium fee" refundable="0">50.50</fee:fee>'
+                : '<fee:fee description="Domain ' . self::esc($command) . ' (per year)" refundable="1" grace-period="P5D">' . ($command === 'restore' ? '30.00' : '9.99') . '</fee:fee>';
+            $out .= '<fee:cd><fee:name>' . self::esc($name) . '</fee:name><fee:currency>USD</fee:currency><fee:command>' . self::esc($command) . '</fee:command>'
+                . ($period !== '' ? '<fee:period unit="y">' . self::esc($period) . '</fee:period>' : '') . $fees
+                . (str_starts_with($name, 'premium') ? '<fee:class>premium</fee:class>' : '') . '</fee:cd>';
+        }
+        return $out . '</fee:chkData>';
+    }
+
+    private function domain(string $verb, \DOMElement $cmd, \DOMElement $obj, \DOMXPath $x, ?string $clTRID): string
+    {
+        $D = self::NS_DOMAIN;
+        $name = strtolower(self::text($x, 'domain:name', $obj));
+        if ($verb === 'transfer') {
+            return $this->transfer($cmd->getAttribute('op'), $name, $obj, $x, $clTRID);
+        }
+        if ($verb === 'check') {
+            $cd = '';
+            foreach (self::texts($x, 'domain:name', $obj) as $n) {
+                $n = strtolower($n);
+                $taken = isset($this->domains[$n]) || str_starts_with($n, 'reserved.');
+                $cd .= '<domain:cd><domain:name avail="' . ($taken ? '0' : '1') . '">' . self::esc($n) . '</domain:name>'
+                    . ($taken ? '<domain:reason>' . (isset($this->domains[$n]) ? 'In use' : 'Reserved') . '</domain:reason>' : '') . '</domain:cd>';
+            }
+            return self::response(1000, $clTRID, '<domain:chkData xmlns:domain="' . $D . '">' . $cd . '</domain:chkData>', $this->feeChk($x, $cmd));
+        }
+        if ($verb === 'info') {
+            $d = $this->domainOf($name);
+            $given = self::text($x, 'domain:authInfo/domain:pw', $obj);
+            $full = $d['clID'] === $this->clid || ($given !== '' && $given === $d['authInfo']);
+            if ($given !== '' && $given !== $d['authInfo']) {
+                throw new EppFault(2202, 'Invalid authorization information');
+            }
+            $st = '';
+            foreach ($d['statuses'] as $s) {
+                $st .= '<domain:status s="' . $s . '"/>';
+            }
+            $contacts = '';
+            foreach ($d['contacts'] as $type => $ids) {
+                foreach ($ids as $id) {
+                    $contacts .= '<domain:contact type="' . $type . '">' . self::esc($id) . '</domain:contact>';
+                }
+            }
+            $ns = '';
+            foreach ($d['ns'] as $h) {
+                $ns .= '<domain:hostObj>' . self::esc($h) . '</domain:hostObj>';
+            }
+            $sub = '';
+            foreach ($this->hosts as $h) {
+                if (str_ends_with($h['name'], '.' . $name)) {
+                    $sub .= '<domain:host>' . self::esc($h['name']) . '</domain:host>';
+                }
+            }
+            $res = '<domain:infData xmlns:domain="' . $D . '"><domain:name>' . self::esc($name) . '</domain:name><domain:roid>' . $d['roid'] . '</domain:roid>' . $st
+                . '<domain:registrant>' . self::esc($d['registrant']) . '</domain:registrant>' . $contacts
+                . ($ns !== '' ? '<domain:ns>' . $ns . '</domain:ns>' : '') . $sub
+                . '<domain:clID>' . self::esc($d['clID']) . '</domain:clID><domain:crID>' . self::esc($d['clID']) . '</domain:crID>'
+                . '<domain:crDate>' . self::iso($d['crDate']) . '</domain:crDate><domain:exDate>' . self::iso($d['exDate']) . '</domain:exDate>'
+                . ($full ? '<domain:authInfo><domain:pw>' . self::esc($d['authInfo']) . '</domain:pw></domain:authInfo>' : '') . '</domain:infData>';
+            $ext = '';
+            if ($d['ds'] !== []) {
+                $ext .= '<secDNS:infData xmlns:secDNS="' . self::NS_SECDNS . '">';
+                foreach ($d['ds'] as $ds) {
+                    $ext .= '<secDNS:dsData><secDNS:keyTag>' . $ds[0] . '</secDNS:keyTag><secDNS:alg>' . $ds[1] . '</secDNS:alg><secDNS:digestType>' . $ds[2] . '</secDNS:digestType><secDNS:digest>' . $ds[3] . '</secDNS:digest></secDNS:dsData>';
+                }
+                $ext .= '</secDNS:infData>';
+            }
+            if ($d['rgp'] !== []) {
+                $ext .= '<rgp:infData xmlns:rgp="' . self::NS_RGP . '">';
+                foreach ($d['rgp'] as $r) {
+                    $ext .= '<rgp:rgpStatus s="' . $r . '"/>';
+                }
+                $ext .= '</rgp:infData>';
+            }
+            return self::response(1000, $clTRID, $res, $ext);
+        }
+        if ($verb === 'create') {
+            if (isset($this->domains[$name])) {
+                throw new EppFault(2302, 'Object exists: this domain name already exists in the registry');
+            }
+            if (str_starts_with($name, 'reserved.')) {
+                throw new EppFault(2308, 'registration of domain ' . $name . ' is restricted by policy "Reserved"');
+            }
+            $registrant = self::text($x, 'domain:registrant', $obj);
+            if (!isset($this->contacts[$registrant])) {
+                throw new EppFault(2303, 'domain registrant references a nonexistent contact id');
+            }
+            $contacts = [];
+            foreach ($x->query('domain:contact', $obj) as $c) {
+                /** @var \DOMElement $c */
+                $id = trim($c->textContent);
+                if (!isset($this->contacts[$id])) {
+                    throw new EppFault(2303, 'contact object not found using ' . $id);
+                }
+                $contacts[$c->getAttribute('type')][] = $id;
+            }
+            $ns = array_map('strtolower', self::texts($x, 'domain:ns/domain:hostObj', $obj));
+            foreach ($ns as $h) {
+                if (!isset($this->hosts[$h])) {
+                    throw new EppFault(2308, 'host association mapping references a nonexistent host name');
+                }
+            }
+            $years = (int) (self::text($x, 'domain:period', $obj) ?: 1);
+            $now = time();
+            $d = $this->newDomain($name, $this->clid, $registrant, $now, (int) strtotime("+$years years", $now), self::text($x, 'domain:authInfo/domain:pw', $obj));
+            $d['contacts'] = $contacts;
+            $d['ns'] = $ns;
+            foreach ($x->query('../e:extension/secDNS:create/secDNS:dsData', $cmd) as $ds) {
+                $d['ds'][] = [self::text($x, 'secDNS:keyTag', $ds), self::text($x, 'secDNS:alg', $ds), self::text($x, 'secDNS:digestType', $ds), self::text($x, 'secDNS:digest', $ds)];
+            }
+            if (str_starts_with($name, 'premium') && $x->query('../e:extension/fee:create', $cmd)->length === 0) {
+                throw new EppFault(2004, 'Must pass Fee extension data to complete this operation');
+            }
+            $this->domains[$name] = $d;
+            $pending = str_starts_with($name, 'pending');
+            return self::response($pending ? 1001 : 1000, $clTRID, '<domain:creData xmlns:domain="' . $D . '"><domain:name>' . self::esc($name) . '</domain:name><domain:crDate>' . self::iso($now) . '</domain:crDate><domain:exDate>' . self::iso($d['exDate']) . '</domain:exDate></domain:creData>');
+        }
+        if ($verb === 'renew') {
+            $d = $this->domainOf($name);
+            $this->sponsor($d);
+            $cur = self::text($x, 'domain:curExpDate', $obj);
+            if ($cur !== gmdate('Y-m-d', $d['exDate'])) {
+                throw new EppFault(2306, 'Parameter value policy error: curExpDate does not match the expiry date');
+            }
+            $years = (int) (self::text($x, 'domain:period', $obj) ?: 1);
+            $d['exDate'] = (int) strtotime("+$years years", $d['exDate']);
+            $this->domains[$name] = $d;
+            return self::response(1000, $clTRID, '<domain:renData xmlns:domain="' . $D . '"><domain:name>' . self::esc($name) . '</domain:name><domain:exDate>' . self::iso($d['exDate']) . '</domain:exDate></domain:renData>');
+        }
+        if ($verb === 'delete') {
+            $d = $this->domainOf($name);
+            $this->sponsor($d);
+            $d['statuses'] = ['pendingDelete'];
+            $d['rgp'] = ['redemptionPeriod'];
+            $this->domains[$name] = $d;
+            return self::response(1000, $clTRID);
+        }
+        if ($verb === 'update') {
+            $d = $this->domainOf($name);
+            $this->sponsor($d);
+            $restore = $x->query('../e:extension/rgp:update/rgp:restore', $cmd)->item(0);
+            if ($restore instanceof \DOMElement) {
+                if (!in_array('redemptionPeriod', $d['rgp'], true) && !in_array('pendingRestore', $d['rgp'], true)) {
+                    throw new EppFault(2304, 'Object status prohibits operation: not in redemption period');
+                }
+                if ($restore->getAttribute('op') === 'request') {
+                    $d['rgp'] = ['pendingRestore'];
+                } else {
+                    $d['rgp'] = [];
+                    $d['statuses'] = ['ok'];
+                }
+                $this->domains[$name] = $d;
+                return self::response(1000, $clTRID);
+            }
+            // The registry's order: removals, then changes, then additions.
+            foreach (['rem', 'add'] as $op) {
+                foreach (array_map('strtolower', self::texts($x, "domain:$op/domain:ns/domain:hostObj", $obj)) as $h) {
+                    if ($op === 'add') {
+                        if (!isset($this->hosts[$h])) {
+                            throw new EppFault(2308, 'host association mapping references a nonexistent host name');
+                        }
+                        $d['ns'][] = $h;
+                    } else {
+                        $d['ns'] = array_values(array_diff($d['ns'], [$h]));
+                    }
+                }
+                foreach ($x->query("domain:$op/domain:contact", $obj) as $c) {
+                    /** @var \DOMElement $c */
+                    $type = $c->getAttribute('type');
+                    $id = trim($c->textContent);
+                    if ($op === 'add') {
+                        if (in_array($id, $d['contacts'][$type] ?? [], true)) {
+                            throw new EppFault(2302, 'domain - contact association already exists');
+                        }
+                        $d['contacts'][$type][] = $id;
+                    } else {
+                        $d['contacts'][$type] = array_values(array_diff($d['contacts'][$type] ?? [], [$id]));
+                    }
+                }
+                foreach ($x->query("domain:$op/domain:status", $obj) as $s) {
+                    /** @var \DOMElement $s */
+                    $st = $s->getAttribute('s');
+                    if ($op === 'add') {
+                        if (in_array($st, $d['statuses'], true)) {
+                            throw new EppFault(2302, 'EPP domain status code already present');
+                        }
+                        $d['statuses'] = array_values(array_diff([...$d['statuses'], $st], ['ok']));
+                    } else {
+                        $d['statuses'] = array_values(array_diff($d['statuses'], [$st])) ?: ['ok'];
+                    }
+                }
+                if ($op === 'rem') {
+                    $registrant = self::text($x, 'domain:chg/domain:registrant', $obj);
+                    if ($registrant !== '') {
+                        $d['registrant'] = $registrant;
+                    }
+                    $pw = self::text($x, 'domain:chg/domain:authInfo/domain:pw', $obj);
+                    if ($pw !== '') {
+                        $d['authInfo'] = $pw;
+                    }
+                }
+            }
+            foreach ($x->query('../e:extension/secDNS:update/secDNS:rem/secDNS:all', $cmd) as $all) {
+                $d['ds'] = [];
+            }
+            foreach ($x->query('../e:extension/secDNS:update/secDNS:rem/secDNS:dsData', $cmd) as $ds) {
+                $tag = self::text($x, 'secDNS:keyTag', $ds);
+                $d['ds'] = array_values(array_filter($d['ds'], static fn (array $r): bool => $r[0] !== $tag));
+            }
+            foreach ($x->query('../e:extension/secDNS:update/secDNS:add/secDNS:dsData', $cmd) as $ds) {
+                $d['ds'][] = [self::text($x, 'secDNS:keyTag', $ds), self::text($x, 'secDNS:alg', $ds), self::text($x, 'secDNS:digestType', $ds), self::text($x, 'secDNS:digest', $ds)];
+            }
+            $this->domains[$name] = $d;
+            return self::response(1000, $clTRID);
+        }
+        return self::response(2101, $clTRID);
+    }
+
+    private function transfer(string $op, string $name, \DOMElement $obj, \DOMXPath $x, ?string $clTRID): string
+    {
+        $d = $this->domainOf($name);
+        $now = time();
+        $trn = function (array $d) use ($name): string {
+            $t = $d['transfer'];
+            return '<domain:trnData xmlns:domain="' . self::NS_DOMAIN . '"><domain:name>' . self::esc($name) . '</domain:name><domain:trStatus>' . $t['status'] . '</domain:trStatus>'
+                . '<domain:reID>' . self::esc($t['reID']) . '</domain:reID><domain:reDate>' . self::iso($t['reDate']) . '</domain:reDate>'
+                . '<domain:acID>' . self::esc($t['acID']) . '</domain:acID><domain:acDate>' . self::iso($t['acDate']) . '</domain:acDate>'
+                . '<domain:exDate>' . self::iso($d['exDate']) . '</domain:exDate></domain:trnData>';
+        };
+        if ($op === 'request') {
+            if ($d['clID'] === $this->clid) {
+                throw new EppFault(2106, 'Object is not eligible for transfer');
+            }
+            if (self::text($x, 'domain:authInfo/domain:pw', $obj) !== $d['authInfo']) {
+                throw new EppFault(2202, 'Invalid authorization information');
+            }
+            $d['transfer'] = ['status' => 'pending', 'reID' => $this->clid, 'reDate' => $now, 'acID' => $d['clID'], 'acDate' => $now + 86400 * 5];
+            $d['statuses'] = ['pendingTransfer'];
+            $this->domains[$name] = $d;
+            return self::response(1001, $clTRID, $trn($d));
+        }
+        if ($d['transfer'] === null) {
+            throw new EppFault(2301, 'Object not pending transfer');
+        }
+        if ($op === 'query') {
+            return self::response(1000, $clTRID, $trn($d));
+        }
+        if ($op === 'cancel') {
+            if ($d['transfer']['reID'] !== $this->clid) {
+                throw new EppFault(2201, 'Authorization error');
+            }
+            $d['transfer']['status'] = 'clientCancelled';
+        } elseif ($op === 'approve' || $op === 'reject') {
+            $this->sponsor($d);
+            $d['transfer']['status'] = $op === 'approve' ? 'clientApproved' : 'clientRejected';
+            if ($op === 'approve') {
+                $d['clID'] = $d['transfer']['reID'];
+            }
+        } else {
+            return self::response(2005, $clTRID);
+        }
+        $d['statuses'] = ['ok'];
+        $this->domains[$name] = $d;
+        return self::response(1000, $clTRID, $trn($d));
+    }
+
+    private function contact(string $verb, \DOMElement $obj, \DOMXPath $x, ?string $clTRID): string
+    {
+        $C = self::NS_CONTACT;
+        $id = self::text($x, 'contact:id', $obj);
+        if ($verb === 'check') {
+            $cd = '';
+            foreach (self::texts($x, 'contact:id', $obj) as $i) {
+                $cd .= '<contact:cd><contact:id avail="' . (isset($this->contacts[$i]) ? '0' : '1') . '">' . self::esc($i) . '</contact:id></contact:cd>';
+            }
+            return self::response(1000, $clTRID, '<contact:chkData xmlns:contact="' . $C . '">' . $cd . '</contact:chkData>');
+        }
+        if ($verb === 'create') {
+            if (isset($this->contacts[$id])) {
+                throw new EppFault(2302, 'non-unique contact-id');
+            }
+            $p = $x->query('contact:postalInfo[@type="int"]', $obj)->item(0);
+            if ($p === null) {
+                throw new EppFault(2003, 'Required parameter missing: postalInfo');
+            }
+            foreach ($x->query('.//*', $p) as $el) {
+                if (preg_match('/[^\x20-\x7E]/', $el->textContent)) {
+                    throw new EppFault(2005, 'string contains non-ASCII characters');
+                }
+            }
+            $this->contacts[$id] = [
+                'id' => $id, 'clID' => $this->clid, 'name' => self::text($x, 'contact:name', $p), 'org' => self::text($x, 'contact:org', $p),
+                'street' => self::texts($x, 'contact:addr/contact:street', $p), 'city' => self::text($x, 'contact:addr/contact:city', $p),
+                'sp' => self::text($x, 'contact:addr/contact:sp', $p), 'pc' => self::text($x, 'contact:addr/contact:pc', $p),
+                'cc' => self::text($x, 'contact:addr/contact:cc', $p), 'voice' => self::text($x, 'contact:voice', $obj),
+                'fax' => self::text($x, 'contact:fax', $obj), 'email' => self::text($x, 'contact:email', $obj),
+                'authInfo' => self::text($x, 'contact:authInfo/contact:pw', $obj), 'crDate' => time(),
+            ];
+            return self::response(1000, $clTRID, '<contact:creData xmlns:contact="' . $C . '"><contact:id>' . self::esc($id) . '</contact:id><contact:crDate>' . self::iso(time()) . '</contact:crDate></contact:creData>');
+        }
+        if (!isset($this->contacts[$id])) {
+            throw new EppFault(2303, '#20004 - contact object not found using ' . $id);
+        }
+        $c = $this->contacts[$id];
+        if ($verb === 'info') {
+            $street = '';
+            foreach ($c['street'] ?? [] as $s) {
+                $street .= '<contact:street>' . self::esc($s) . '</contact:street>';
+            }
+            $own = $c['clID'] === $this->clid;
+            $res = '<contact:infData xmlns:contact="' . $C . '"><contact:id>' . self::esc($id) . '</contact:id><contact:roid>C' . crc32($id) . '-IN</contact:roid><contact:status s="ok"/>'
+                . '<contact:postalInfo type="int"><contact:name>' . self::esc($c['name']) . '</contact:name>' . (($c['org'] ?? '') !== '' ? '<contact:org>' . self::esc($c['org']) . '</contact:org>' : '')
+                . '<contact:addr>' . $street . '<contact:city>' . self::esc($c['city'] ?? 'Delhi') . '</contact:city>'
+                . (($c['sp'] ?? '') !== '' ? '<contact:sp>' . self::esc($c['sp']) . '</contact:sp>' : '') . (($c['pc'] ?? '') !== '' ? '<contact:pc>' . self::esc($c['pc']) . '</contact:pc>' : '')
+                . '<contact:cc>' . self::esc($c['cc']) . '</contact:cc></contact:addr></contact:postalInfo>'
+                . '<contact:voice>' . self::esc($c['voice']) . '</contact:voice>' . (($c['fax'] ?? '') !== '' ? '<contact:fax>' . self::esc($c['fax']) . '</contact:fax>' : '')
+                . '<contact:email>' . self::esc($c['email']) . '</contact:email><contact:clID>' . self::esc($c['clID']) . '</contact:clID><contact:crID>' . self::esc($c['clID']) . '</contact:crID>'
+                . '<contact:crDate>' . self::iso($c['crDate']) . '</contact:crDate>'
+                . ($own ? '<contact:authInfo><contact:pw>' . self::esc($c['authInfo']) . '</contact:pw></contact:authInfo>' : '') . '</contact:infData>';
+            return self::response(1000, $clTRID, $res);
+        }
+        if ($c['clID'] !== $this->clid) {
+            throw new EppFault(2201, 'Authorization error');
+        }
+        if ($verb === 'update') {
+            foreach (['voice', 'fax', 'email'] as $f) {
+                $v = self::text($x, "contact:chg/contact:$f", $obj);
+                if ($v !== '') {
+                    $c[$f] = $v;
+                }
+            }
+            $name = self::text($x, 'contact:chg/contact:postalInfo/contact:name', $obj);
+            if ($name !== '') {
+                $c['name'] = $name;
+            }
+            if ($x->query('contact:chg/contact:postalInfo/contact:addr', $obj)->length > 0) {
+                $c['street'] = self::texts($x, 'contact:chg/contact:postalInfo/contact:addr/contact:street', $obj);
+                $c['city'] = self::text($x, 'contact:chg/contact:postalInfo/contact:addr/contact:city', $obj);
+                $c['cc'] = self::text($x, 'contact:chg/contact:postalInfo/contact:addr/contact:cc', $obj);
+            }
+            $this->contacts[$id] = $c;
+            return self::response(1000, $clTRID);
+        }
+        if ($verb === 'delete') {
+            foreach ($this->domains as $d) {
+                if ($d['registrant'] === $id || in_array($id, array_merge([], ...array_values($d['contacts'])), true)) {
+                    throw new EppFault(2305, 'contact is still in use');
+                }
+            }
+            unset($this->contacts[$id]);
+            return self::response(1000, $clTRID);
+        }
+        return self::response(2101, $clTRID);
+    }
+
+    private function host(string $verb, \DOMElement $obj, \DOMXPath $x, ?string $clTRID): string
+    {
+        $H = self::NS_HOST;
+        $name = strtolower(self::text($x, 'host:name', $obj));
+        if ($verb === 'check') {
+            $cd = '';
+            foreach (self::texts($x, 'host:name', $obj) as $n) {
+                $n = strtolower($n);
+                $cd .= '<host:cd><host:name avail="' . (isset($this->hosts[$n]) ? '0' : '1') . '">' . self::esc($n) . '</host:name></host:cd>';
+            }
+            return self::response(1000, $clTRID, '<host:chkData xmlns:host="' . $H . '">' . $cd . '</host:chkData>');
+        }
+        if ($verb === 'create') {
+            if (isset($this->hosts[$name])) {
+                throw new EppFault(2302, 'non-unique host name');
+            }
+            $addrs = self::texts($x, 'host:addr', $obj);
+            $parent = substr($name, strpos($name, '.') + 1);
+            if (isset($this->domains[$parent]) && $addrs === []) {
+                throw new EppFault(2003, 'Required parameter missing: an in-zone host needs an address');
+            }
+            $this->hosts[$name] = ['name' => $name, 'addrs' => $addrs, 'clID' => $this->clid, 'crDate' => time()];
+            return self::response(1000, $clTRID, '<host:creData xmlns:host="' . $H . '"><host:name>' . self::esc($name) . '</host:name><host:crDate>' . self::iso(time()) . '</host:crDate></host:creData>');
+        }
+        if (!isset($this->hosts[$name])) {
+            throw new EppFault(2303, 'host object not found using ' . $name);
+        }
+        $h = $this->hosts[$name];
+        if ($verb === 'info') {
+            $addr = '';
+            foreach ($h['addrs'] as $a) {
+                $addr .= '<host:addr ip="' . (str_contains($a, ':') ? 'v6' : 'v4') . '">' . self::esc($a) . '</host:addr>';
+            }
+            return self::response(1000, $clTRID, '<host:infData xmlns:host="' . $H . '"><host:name>' . self::esc($name) . '</host:name><host:roid>H' . crc32($name) . '-IN</host:roid><host:status s="ok"/>' . $addr
+                . '<host:clID>' . self::esc($h['clID']) . '</host:clID><host:crID>' . self::esc($h['clID']) . '</host:crID><host:crDate>' . self::iso($h['crDate']) . '</host:crDate></host:infData>');
+        }
+        if ($verb === 'update') {
+            $h['addrs'] = array_values(array_diff($h['addrs'], self::texts($x, 'host:rem/host:addr', $obj)));
+            $h['addrs'] = array_values(array_unique([...$h['addrs'], ...self::texts($x, 'host:add/host:addr', $obj)]));
+            $new = strtolower(self::text($x, 'host:chg/host:name', $obj));
+            unset($this->hosts[$name]);
+            $h['name'] = $new !== '' ? $new : $name;
+            $this->hosts[$h['name']] = $h;
+            return self::response(1000, $clTRID);
+        }
+        if ($verb === 'delete') {
+            foreach ($this->domains as $d) {
+                if (in_array($name, $d['ns'], true)) {
+                    throw new EppFault(2305, 'Object association prohibits operation: host in use');
+                }
+            }
+            unset($this->hosts[$name]);
+            return self::response(1000, $clTRID);
+        }
+        return self::response(2101, $clTRID);
+    }
+}
+
+/** An EPP error answer of the fake registry. */
+final class EppFault extends \RuntimeException
+{
+    public function __construct(public readonly int $eppCode, string $message = '', public readonly string $extra = '')
+    {
+        parent::__construct($message);
+    }
+}
