@@ -826,30 +826,46 @@ final class Suite
             $this->note('S13', 'idn-1.0 not offered by the greeting');
             return;
         }
-        // The registry guide documents IDN create (onboarding §5.3). A Devanagari name, unique per
-        // run, under .in and under .भारत. OT&E refused it under .in (2004 "idn table hin_deva invalid
-        // for this tld"), so each create is recorded, and only the info of a created name is checked.
-        $digits = '';
-        foreach (str_split(substr($this->stamp, -6)) as $d) {
-            $digits .= mb_chr_(0x966 + (int) $d);
-        }
-        $label = 'परीक्षा' . $digits;
+        // Measured on OT&E: the table "hi" is the registry's hin_deva; it is refused under .in (2004
+        // "idn table hin_deva invalid for this tld"); under .भारत it is a table, and a label holding
+        // Devanagari digits was refused ("invalid idn ... for table hin_deva"). So the labels here are
+        // Devanagari letters only, unique per run: no digits, no ASCII. Each create is recorded, and
+        // only the info of a created name is checked. The registry echoes U-labels garbled (UTF-8 read
+        // as Latin-1): the checks use the library's uname, never an echoed U-label.
         $this->needContacts();
         $tech = $this->ctx['tech'] ?? null;
-        foreach ([[1, 'in', 'in'], [3, 'भारत', 'xn--h2brj9c']] as [$n, $tld, $aTld]) {
+        foreach ([[1, 'in', true, 2], [3, 'भारत', true, 5], [4, 'in', false, 6]] as [$n, $tld, $withTable, $infoId]) {
+            $label = 'परीक्षा' . $this->letters((string) $n);
             $idn = "$label.$tld";
             // Without ext-intl the library takes only the A-label (xn--...): give it that form then.
-            $name = function_exists('idn_to_ascii') ? $idn : punycode($label) . ".$aTld";
+            $name = function_exists('idn_to_ascii') ? $idn : punycode($label) . '.' . ($tld === 'in' ? 'in' : 'xn--h2brj9c');
             if ($name !== $idn) {
                 $this->note("S13.$n", "ext-intl is not installed: the IDN name is sent as its A-label $name");
             }
-            $r = $this->step("S13.$n", "domain:create IDN .$tld (table {$this->idnTable})", ['record' => true], fn () => $this->a()->domain->create(['name' => $name, 'idnTable' => $this->idnTable, 'registrant' => $this->ctx['registrant'] ?? '', 'contacts' => ['admin' => $tech, 'tech' => $tech, 'billing' => $tech]]));
+            $input = ['name' => $name, 'registrant' => $this->ctx['registrant'] ?? '', 'contacts' => ['admin' => $tech, 'tech' => $tech, 'billing' => $tech]];
+            if ($withTable) {
+                $input['idnTable'] = $this->idnTable;
+            }
+            $what = $withTable ? "table {$this->idnTable}" : 'no idn extension';
+            $r = $this->step("S13.$n", "domain:create IDN .$tld ($what)", ['record' => true], fn () => $this->a()->domain->create($input));
             if ($r['res'] === null) {
                 continue;
             }
             $this->report['created']['A']['domains'][] = $r['res']->name;
-            $this->step('S13.' . ($n + 1), "domain:info IDN .$tld", ['ok' => true, 'check' => fn ($x) => $x->uname === $idn ?: "uname {$x->uname}"], fn () => $this->a()->domain->info($name));
+            $this->step("S13.$infoId", "domain:info IDN .$tld", ['ok' => true, 'check' => fn ($x) => $x->uname === $idn ?: "uname {$x->uname}"], fn () => $this->a()->domain->info($name));
         }
+    }
+
+    /** Six Devanagari consonants from the run's time and an attempt number: a unique label tail without digits. */
+    private function letters(string $salt): string
+    {
+        $consonants = ['क', 'ख', 'ग', 'घ', 'च', 'छ', 'ज', 'झ', 'ट', 'ठ', 'ड', 'ढ', 'त', 'थ', 'द', 'ध', 'न', 'प', 'फ', 'ब'];
+        $hash = hash('sha256', $this->stamp . '/' . $salt);
+        $out = '';
+        for ($i = 0; $i < 6; $i++) {
+            $out .= $consonants[hexdec(substr($hash, $i * 2, 2)) % count($consonants)];
+        }
+        return $out;
     }
 
     private function s14(): void
@@ -1022,17 +1038,6 @@ final class Suite
             echo "FAIL  $id stopped: {$e->getMessage()}\n";
         }
     }
-}
-
-/** One UTF-8 character from a code point (no mbstring needed). */
-function mb_chr_(int $cp): string
-{
-    return match (true) {
-        $cp < 0x80 => chr($cp),
-        $cp < 0x800 => chr(0xC0 | ($cp >> 6)) . chr(0x80 | ($cp & 0x3F)),
-        $cp < 0x10000 => chr(0xE0 | ($cp >> 12)) . chr(0x80 | (($cp >> 6) & 0x3F)) . chr(0x80 | ($cp & 0x3F)),
-        default => chr(0xF0 | ($cp >> 18)) . chr(0x80 | (($cp >> 12) & 0x3F)) . chr(0x80 | (($cp >> 6) & 0x3F)) . chr(0x80 | ($cp & 0x3F)),
-    };
 }
 
 exit((new Suite())->run());
