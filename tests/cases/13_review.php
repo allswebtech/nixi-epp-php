@@ -106,9 +106,10 @@ test('review: php.ini openssl.capath adds no trust: only the configured CA is tr
     file_put_contents($opts, json_encode($reg->options()));
     foreach ([[], ['-d', 'openssl.capath=' . $dir], ['-d', 'openssl.capath=' . $dir, '-d', 'openssl.cafile=' . $dir . '/' . $parsed['hash'] . '.0']] as $ini) {
         $p = proc_open([PHP_BINARY, ...$ini, dirname(__DIR__) . '/Support/capath-child.php', $opts], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-        $out = trim((string) stream_get_contents($pipes[1]) . (string) stream_get_contents($pipes[2]));
+        $out = trim((string) stream_get_contents($pipes[1]));
+        $err = trim((string) stream_get_contents($pipes[2]));
         proc_close($p);
-        eq('refused server_cert', $out, 'with php.ini ' . (implode(' ', $ini) ?: 'defaults'));
+        eq('refused server_cert', $out, 'with php.ini ' . (implode(' ', $ini) ?: 'defaults') . ($err !== '' ? " (stderr: $err)" : ''));
     }
     eq([], $reg->commands(), 'the rogue server never received a login');
 });
