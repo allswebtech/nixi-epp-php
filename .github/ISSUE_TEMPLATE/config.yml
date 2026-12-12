@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/allswebtech/nixi-epp-php/security/advisories/new
+    about: Please do not open a public issue for a vulnerability.
+  - name: Node.js library
+    url: https://github.com/allswebtech/nixi-epp-node
+    about: Issues about the Node.js version go to its own repository.

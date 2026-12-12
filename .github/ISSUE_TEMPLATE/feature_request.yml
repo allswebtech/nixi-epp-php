@@ -1,0 +1,23 @@
+name: Feature request
+description: A command, option or improvement you need.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to do
+      description: The task you are trying to get done, and why the library does not cover it yet.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could look
+      description: An example of the code you would like to write, and the RFC or registry guide section if there is one.
+      render: php
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to send a pull request for this.

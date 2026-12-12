@@ -1,0 +1,51 @@
+name: Bug report
+description: Something does not work as the README says.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. **Remove EPP passwords, auth codes, certificates, private keys and
+        customer data from everything you paste.** A security problem goes to a private report instead:
+        see SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Code to reproduce it
+      description: The smallest piece of code that shows the problem.
+      render: php
+  - type: textarea
+    id: error
+    attributes:
+      label: The error
+      description: The exception's kind, eppCode and message, and the logger's masked request and response if you have them.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Library version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: php
+    attributes:
+      label: PHP version and OS
+      placeholder: "PHP 8.3.14 on Ubuntu 24.04"
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Registry environment
+      options:
+        - OT&E
+        - Production
+        - Not connecting to a registry (tests, validation)
