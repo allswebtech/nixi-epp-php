@@ -9,3 +9,6 @@
 *.p12
 *.pfx
 .env
+# OT&E live suite reports (by default they go to the temp folder)
+ote-report-*/
+nixi-epp-ote-*/

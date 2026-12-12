@@ -20,7 +20,7 @@ final class Options
 
     private const KNOWN = [
         'environment', 'clientId', 'password', 'certificate', 'privateKey', 'passphrase', 'caFile',
-        'host', 'port', 'timeouts', 'logger', 'clTRIDPrefix', 'contactIdPrefix',
+        'host', 'port', 'timeouts', 'logger', 'clTRIDPrefix', 'contactIdPrefix', 'allowDocumentationAddresses',
     ];
 
     /**
@@ -29,10 +29,10 @@ final class Options
     private function __construct(
         public readonly string $environment,
         public readonly string $clientId,
-        public readonly string $password,
+        public readonly Secret $password,
         public readonly string $certificate,
-        public readonly string $privateKey,
-        public readonly ?string $passphrase,
+        public readonly Secret $privateKey,
+        public readonly ?Secret $passphrase,
         public readonly ?string $caFile,
         public readonly string $host,
         public readonly int $port,
@@ -42,6 +42,8 @@ final class Options
         public readonly ?\Closure $logger,
         public readonly string $clTRIDPrefix,
         public readonly string $contactIdPrefix,
+        /** Test-only: documentation addresses (RFC 5737, 3849) as glue, for a test registry. */
+        public readonly bool $allowDocumentationAddresses = false,
     ) {
     }
 
@@ -135,13 +137,21 @@ final class Options
             throw NixiEppException::config('contactIdPrefix must be at most 8 letters and digits');
         }
 
+        $docs = $o['allowDocumentationAddresses'] ?? false;
+        if (!is_bool($docs)) {
+            throw NixiEppException::config('allowDocumentationAddresses must be true or false');
+        }
+        if ($docs && $host === null) {
+            throw NixiEppException::config('allowDocumentationAddresses is for a test registry: it needs a host override (the .IN Registry refuses documentation addresses as glue)');
+        }
+
         return new self(
             $env,
             $clientId,
-            $password,
+            Secret::of($password),
             $o['certificate'],
-            $o['privateKey'],
-            $passphrase === '' ? null : $passphrase,
+            Secret::of($o['privateKey']),
+            $passphrase === null || $passphrase === '' ? null : Secret::of($passphrase),
             $caFile,
             $host !== null ? trim($host, '[]') : self::HOSTS[$env],
             $port,
@@ -151,6 +161,7 @@ final class Options
             $logger === null ? null : \Closure::fromCallable($logger),
             $prefix,
             strtoupper($contactPrefix),
+            $docs,
         );
     }
 
@@ -161,7 +172,7 @@ final class Options
      */
     public function secrets(): array
     {
-        return array_values(array_filter([$this->password, (string) $this->passphrase], static fn (string $s): bool => $s !== ''));
+        return array_values(array_filter([$this->password->reveal(), $this->passphrase?->reveal() ?? ''], static fn (string $s): bool => $s !== ''));
     }
 
     /** @return array<string, mixed> */

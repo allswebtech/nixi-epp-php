@@ -33,7 +33,7 @@ final class Session
     /** @var list<string> */
     private array $extensions = [];
     /** The login password; changePassword() replaces it after the registry accepted the new one. */
-    private string $password;
+    private Secret $password;
     public float $connectMs = 0.0;
     public float $loginMs = 0.0;
     public ?int $loginCode = null;
@@ -52,6 +52,11 @@ final class Session
         return $this->o->clientId;
     }
 
+    public function documentationAddressesAllowed(): bool
+    {
+        return $this->o->allowDocumentationAddresses;
+    }
+
     public function contactIdPrefix(): string
     {
         return $this->o->contactIdPrefix;
@@ -68,13 +73,14 @@ final class Session
         return $this->transport !== null && $this->loggedIn && $this->inStep && !$this->transport->peerClosed();
     }
 
-    public function password(): string
+    /** Whether this is the current login password (compared in constant time). */
+    public function isPassword(#[\SensitiveParameter] string $password): bool
     {
-        return $this->password;
+        return $this->password->equals($password);
     }
 
-    /** @param ?string $newPassword sent as <newPW>: the registry changes the password at this login */
-    public function connect(#[\SensitiveParameter] ?string $newPassword = null): Greeting
+    /** @param ?Secret $newPassword sent as <newPW>: the registry changes the password at this login */
+    public function connect(?Secret $newPassword = null): Greeting
     {
         if ($this->busy) {
             throw NixiEppException::config('connect() refused: the client is busy with another command');
@@ -110,17 +116,23 @@ final class Session
         };
 
         $start = hrtime(true);
+        $emptyCaDir = null;
         try {
+            $emptyCaDir = self::emptyDirectory();
             $ssl = self::sslOptions(
                 $this->o,
                 (string) $file($credentials->caPath, $credentials->caPem),
                 (string) $file($credentials->certPath, $credentials->certPem),
                 (string) $file($credentials->keyPath, $credentials->keyPem),
+                $emptyCaDir,
             );
             $transport = Transport::open($this->o->host, $this->o->port, $ssl, $this->o->connectTimeout);
         } finally {
             foreach ($temp as $tmp) {
                 @unlink($tmp);
+            }
+            if ($emptyCaDir !== null) {
+                @rmdir($emptyCaDir);
             }
         }
 
@@ -134,18 +146,36 @@ final class Session
             $this->login($greeting, $newPassword);
         } catch (\Throwable $e) {
             $this->drop();
+            NixiEppException::withoutArguments($e);
             throw $e;
         }
         return $greeting;
     }
 
     /**
+     * A new, empty, private directory for the TLS "capath" option. Without it PHP fills capath from
+     * php.ini (openssl.capath, often the system's CA folder), and every CA there would be trusted
+     * besides the configured one: a server those CAs signed would receive the login password.
+     */
+    private static function emptyDirectory(): string
+    {
+        for ($i = 0; $i < 5; $i++) {
+            $dir = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'nixiepp-noca-' . bin2hex(random_bytes(8));
+            if (@mkdir($dir, 0700)) {
+                return $dir;
+            }
+        }
+        throw NixiEppException::config('could not create a private temporary directory for the TLS options: check that sys_get_temp_dir() is writable');
+    }
+
+    /**
      * The TLS options: the server is always verified (CA, expiry, host name), TLS 1.2 or 1.3 only,
-     * SNI on, our client certificate presented. There is no option to turn verification off.
+     * SNI on, our client certificate presented. There is no option to turn verification off. Only
+     * $caFile is trusted: capath is an empty directory, so php.ini's openssl.capath adds nothing.
      *
      * @return array<string, mixed>
      */
-    public static function sslOptions(Options $o, string $caFile, string $certFile, string $keyFile): array
+    public static function sslOptions(Options $o, string $caFile, string $certFile, string $keyFile, string $emptyCaDir): array
     {
         $ssl = [
             'verify_peer' => true,
@@ -156,28 +186,29 @@ final class Session
             'disable_compression' => true,
             'crypto_method' => STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,
             'cafile' => $caFile,
+            'capath' => $emptyCaDir,
             'local_cert' => $certFile,
             'local_pk' => $keyFile,
         ];
         if ($o->passphrase !== null) {
-            $ssl['passphrase'] = $o->passphrase;
+            $ssl['passphrase'] = $o->passphrase->reveal();
         }
         return $ssl;
     }
 
-    private function login(Greeting $g, #[\SensitiveParameter] ?string $newPassword): void
+    private function login(Greeting $g, ?Secret $newPassword): void
     {
         $objects = $g->objURIs === [] ? self::OBJECTS : array_values(array_intersect(self::OBJECTS, $g->objURIs));
         $extensions = array_values(array_intersect(self::EXTENSIONS, $g->extURIs));
-        $inner = '<login>' . Xml::el('clID', $this->o->clientId) . Xml::el('pw', $this->password)
-            . ($newPassword !== null ? Xml::el('newPW', $newPassword) : '')
+        $inner = '<login>' . Xml::el('clID', $this->o->clientId) . Xml::el('pw', $this->password->reveal())
+            . ($newPassword !== null ? Xml::el('newPW', $newPassword->reveal()) : '')
             . '<options><version>1.0</version><lang>en</lang></options><svcs>'
             . Xml::each('objURI', $objects === [] ? self::OBJECTS : $objects)
             . ($extensions !== [] ? '<svcExtension>' . Xml::each('extURI', $extensions) . '</svcExtension>' : '')
             . '</svcs></login>';
         $start = hrtime(true);
         try {
-            $res = $this->run('login', $inner, '', $newPassword !== null ? [$newPassword] : [], true);
+            $res = $this->run('login', $inner, '', $newPassword !== null ? [$newPassword->reveal()] : [], true);
         } catch (NixiEppException $e) {
             if ($e->kind === NixiEppException::COMMAND && in_array($e->eppCode, [2200, 2201, 2501], true)) {
                 throw new NixiEppException(
@@ -263,7 +294,7 @@ final class Session
     {
         $clTRID = $this->nextClTRID();
         $xml = Xml::command($inner, $extension, $clTRID);
-        $secrets = [...$this->o->secrets(), $this->password, ...$secrets];
+        $secrets = [...$this->o->secrets(), $this->password->reveal(), ...$secrets];
         $start = hrtime(true);
         $raw = null;
         try {
@@ -276,6 +307,7 @@ final class Session
                 $this->inStep = false;
             }
             if (!$e instanceof NixiEppException) {
+                NixiEppException::withoutArguments($e);
                 throw $e;
             }
             $err = new NixiEppException($e->kind, Mask::text($command . ': ' . $e->getMessage(), $secrets), $e->retryable, $e->eppCode, $clTRID, null, [], $e);
@@ -422,5 +454,24 @@ final class Session
         } catch (\Throwable) {
             // A failing logger must never break or desynchronise the session.
         }
+    }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return [
+            'clientId' => $this->o->clientId,
+            'host' => $this->o->host,
+            'port' => $this->o->port,
+            'loggedIn' => $this->loggedIn,
+            'inStep' => $this->inStep,
+            'password' => '***',
+        ];
+    }
+
+    /** @return never */
+    public function __serialize(): array
+    {
+        throw new \LogicException('a session holds secrets and a connection, and cannot be serialized');
     }
 }

@@ -202,6 +202,7 @@ final class Suite
     private string $host;
     private int $port;
     private bool $defaultEndpoint;
+    private bool $local;
     private ?string $ca;
     /** @var array{label: string, id: string, password: string, cert: string, key: string, passphrase: ?string} */
     private array $a;
@@ -238,7 +239,7 @@ final class Suite
     {
         $this->host = strtolower((string) (getenv('NIXI_OTE_HOST') ?: OTE_HOST));
         $this->port = (int) (getenv('NIXI_OTE_PORT') ?: 700);
-        $local = in_array($this->host, ['localhost', '127.0.0.1', '::1'], true);
+        $local = $this->local = in_array($this->host, ['localhost', '127.0.0.1', '::1'], true);
         $labels = explode('.', $this->host);
         $oteLabel = array_filter($labels, static fn (string $l): bool => $l === 'ote' || str_starts_with($l, 'ote-') || str_ends_with($l, '-ote')) !== [];
         // Refuse anything that could be production: only the OT&E host, a host with an "ote" label,
@@ -268,7 +269,8 @@ final class Suite
         $started = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $this->stamp = $started->format('YmdHis');
         $out = (string) getenv('NIXI_OTE_OUT');
-        $this->out = $out !== '' ? $out : getcwd() . "/ote-report-{$this->stamp}";
+        // Never inside the repository: the report names the accounts and the domains of the run.
+        $this->out = $out !== '' ? $out : rtrim(sys_get_temp_dir(), '/') . "/nixi-epp-ote-{$this->stamp}";
         if (!is_dir($this->out) && !mkdir($this->out, 0700, true)) {
             die_("cannot create the report folder {$this->out}");
         }
@@ -323,6 +325,10 @@ final class Suite
         }
         if (!$this->defaultEndpoint) {
             $o += ['host' => $this->host, 'port' => $this->port, 'caFile' => $this->ca];
+            // A local test registry takes documentation addresses as glue (test-only option).
+            if ($this->local) {
+                $o['allowDocumentationAddresses'] = true;
+            }
         } elseif ($this->ca !== null) {
             $o['caFile'] = $this->ca;
         }

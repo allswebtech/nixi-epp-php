@@ -59,7 +59,7 @@ test('xml: parsing is namespace-aware: any prefix works, a look-alike namespace 
 test('xml: every command the library sends validates against the IETF schemas (and fee-0.7)', function () {
     $reg = new Registry();
     $reg->clearLog();
-    $c = $reg->client();
+    $c = $reg->client(['allowDocumentationAddresses' => true]);
     $c->connect();
     $id = 'XSD_' . substr(bin2hex(random_bytes(4)), 0, 6);
     $c->domain->check(['xsd-a-example.in', 'xsd-b-example.co.in'], ['fee' => ['command' => 'create', 'years' => 2, 'currency' => 'USD']]);
@@ -72,10 +72,10 @@ test('xml: every command the library sends validates against the IETF schemas (a
     $c->host->create('ns1.example.net');
     $c->domain->create(['name' => 'xsd-a-example.in', 'years' => 2, 'registrant' => $id, 'contacts' => ['admin' => $id, 'tech' => $id, 'billing' => $id], 'nameservers' => ['ns1.example.net'],
         'dsData' => [['keyTag' => 12345, 'alg' => 13, 'digestType' => 2, 'digest' => str_repeat('AB', 32)]], 'fee' => ['amount' => '19.98', 'currency' => 'USD']]);
-    $c->host->create('ns1.xsd-a-example.in', ['1.2.3.10', '2a00:b:c:d::10']);
+    $c->host->create('ns1.xsd-a-example.in', ['203.0.113.10', '2001:db8::10']);
     $c->host->info('ns1.xsd-a-example.in');
-    $c->host->update('ns1.xsd-a-example.in', ['add' => ['addrs' => ['1.2.3.11'], 'statuses' => ['clientDeleteProhibited']], 'rem' => ['addrs' => ['1.2.3.10']]]);
-    $c->host->setAddresses('ns1.xsd-a-example.in', ['1.2.3.12', '2a00:b:c:d::10']);
+    $c->host->update('ns1.xsd-a-example.in', ['add' => ['addrs' => ['203.0.113.11'], 'statuses' => ['clientDeleteProhibited']], 'rem' => ['addrs' => ['203.0.113.10']]]);
+    $c->host->setAddresses('ns1.xsd-a-example.in', ['203.0.113.12', '2001:db8::10']);
     $c->host->ensure(['ns1.example.net', 'ns2.example.net']);
     $info = $c->domain->info('xsd-a-example.in', ['hosts' => 'all']);
     $c->domain->info('foreign-example.in', ['authInfo' => 'Foreign-Auth1']);
@@ -83,7 +83,7 @@ test('xml: every command the library sends validates against the IETF schemas (a
         'rem' => ['statuses' => ['clientHold'], 'dsData' => 'all'], 'chg' => ['authInfo' => 'Another-Code1']]);
     $c->domain->update('xsd-a-example.in', ['rem' => ['dsData' => [['keyTag' => 2, 'alg' => 8, 'digestType' => 2, 'digest' => str_repeat('CD', 32)]]]]);
     $c->domain->update('xsd-a-example.in', ['add' => ['contacts' => [['type' => 'tech', 'id' => $id]]], 'rem' => ['contacts' => [['type' => 'tech', 'id' => $id]]], 'chg' => ['registrant' => $id]]);
-    $c->domain->setNameservers('xsd-a-example.in', ['ns2.example.net', ['name' => 'ns3.xsd-a-example.in', 'addrs' => ['1.2.3.30']]]);
+    $c->domain->setNameservers('xsd-a-example.in', ['ns2.example.net', ['name' => 'ns3.xsd-a-example.in', 'addrs' => ['203.0.113.30']]]);
     $c->domain->setLock('xsd-a-example.in', true);
     $c->domain->setContacts('xsd-a-example.in', ['admin' => $id]);
     $c->domain->resetAuthCode('xsd-a-example.in');

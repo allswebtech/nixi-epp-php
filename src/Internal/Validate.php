@@ -45,6 +45,33 @@ final class Validate
         return $v;
     }
 
+    /**
+     * Every A-label decodes, and its U-label keeps the LDH hyphen rules (RFC 5891 §5.4, UTS #46
+     * CheckHyphens): no hyphen at either end, no "--" in positions 3 and 4.
+     */
+    private static function uLabels(string $name, string $raw, string $field): void
+    {
+        foreach (explode('.', $name) as $label) {
+            if (!str_starts_with($label, 'xn--')) {
+                continue;
+            }
+            $u = Punycode::decode(substr($label, 4));
+            if ($u === null || $u === '' || preg_match('/^[\x00-\x7F]*$/', $u)) {
+                throw self::fail("$field \"" . self::clip($raw) . "\" holds \"$label\", which is not a valid A-label");
+            }
+            $chars = preg_split('//u', $u, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            $why = match (true) {
+                $chars[0] === '-' => 'begins with a hyphen',
+                end($chars) === '-' => 'ends with a hyphen',
+                ($chars[2] ?? '') === '-' && ($chars[3] ?? '') === '-' => 'has "--" in positions 3 and 4',
+                default => null,
+            };
+            if ($why !== null) {
+                throw self::fail("$field \"" . self::clip($raw) . "\": the internationalised label of \"$label\" $why, which IDNA does not allow");
+            }
+        }
+    }
+
     private static function ldhName(string $name): bool
     {
         if (strlen($name) > 253 || !preg_match('/^' . self::LABEL . '(\.' . self::LABEL . ')+$/', $name)) {
@@ -114,6 +141,7 @@ final class Validate
         if (!self::ldhName($name)) {
             throw self::fail("$field \"" . self::clip($raw) . '" is not a valid domain name (letters, digits and hyphens, labels of 1 to 63 characters, no hyphen at either end, "--" in positions 3 and 4 only for xn--)');
         }
+        self::uLabels($name, $raw, $field);
         $labels = explode('.', $name);
         $count = count($labels);
         if (!in_array($labels[$count - 1], self::TLDS, true)) {
@@ -146,6 +174,7 @@ final class Validate
         if (!self::ldhName($name)) {
             throw self::fail("$field \"" . self::clip($raw) . '" is not a valid host name');
         }
+        self::uLabels($name, $raw, $field);
         return $name;
     }
 
@@ -201,7 +230,7 @@ final class Validate
      * An auth code (authInfo) to send: 6 to 64 printable ASCII characters, no spaces.
      * The XML type allows more, but these are what every registrar system can store and type.
      */
-    public static function authCode(mixed $v, string $field = 'authInfo'): string
+    public static function authCode(#[\SensitiveParameter] mixed $v, string $field = 'authInfo'): string
     {
         $code = self::string($v, $field);
         if (!preg_match('/^[\x21-\x7E]{6,64}$/', $code)) {
@@ -353,15 +382,19 @@ final class Validate
 
     /**
      * Name server (glue) addresses: valid, and public. Use it for addresses that are added; an
-     * address being removed may be anything.
+     * address being removed may be anything. $documentation lets RFC 5737 and RFC 3849 addresses
+     * through, for a test registry only (the allowDocumentationAddresses option).
      *
      * @return list<string>
      */
-    public static function hostAddresses(mixed $v, string $field): array
+    public static function hostAddresses(mixed $v, string $field, bool $documentation = false): array
     {
         $out = self::ips($v, $field);
         foreach ($out as $i => $ip) {
             $why = self::notPublic($ip);
+            if ($documentation && $why !== null && str_starts_with($why, 'a documentation address')) {
+                continue;
+            }
             if ($why !== null) {
                 throw self::fail("{$field}[$i] $ip is $why: the registry refuses it as a name server address; give the server's public IP address");
             }

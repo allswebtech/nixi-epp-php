@@ -54,6 +54,12 @@ final class Credentials
                 return ['text' => $decoded, 'path' => null, 'error' => null];
             }
         }
+        // Base64 without a PEM header (a key or certificate body, its lines joined with spaces or
+        // not) is key material, never a path: say so, and never echo it.
+        $compact = preg_replace('/\s+/', '', $v) ?? '';
+        if (strlen($compact) >= 64 && preg_match('/^[A-Za-z0-9+\/]+={0,2}$/', $compact)) {
+            return ['text' => null, 'path' => null, 'error' => "$label looks like key or certificate material without its PEM header: pass the whole PEM text, with its -----BEGIN and -----END lines, or the path of the file (a value of " . strlen($v) . ' characters)'];
+        }
         $unknown = ['text' => null, 'path' => null, 'error' => "$label is not a PEM string, a base64-encoded PEM or the path of a readable file (a value of " . strlen($v) . ' characters)'];
         // A path is one line, not too long, and names a file that exists.
         if ($v === '' || strlen($v) > 4096 || preg_match('/[\x00-\x1F]/', $v) || !@is_file($v) || !is_readable($v)) {
@@ -178,7 +184,7 @@ final class Credentials
         $chain = 0;
 
         $cert = self::load($o->certificate, 'certificate');
-        $key = self::load($o->privateKey, 'privateKey');
+        $key = self::load($o->privateKey->reveal(), 'privateKey');
         $certs = [];
         if ($cert['error'] !== null) {
             $problems[] = $cert['error'];
@@ -208,7 +214,7 @@ final class Credentials
                 if ($encrypted && $o->passphrase === null) {
                     $problems[] = 'privateKey is encrypted: pass its passphrase';
                 } else {
-                    $pkey = @openssl_pkey_get_private($keyBlocks[0]['pem'], $o->passphrase ?? '');
+                    $pkey = @openssl_pkey_get_private($keyBlocks[0]['pem'], $o->passphrase?->reveal() ?? '');
                     if ($pkey === false) {
                         $pkey = null;
                         $problems[] = $encrypted ? 'the passphrase does not open privateKey' : 'privateKey could not be read as a private key';

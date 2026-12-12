@@ -53,4 +53,10 @@ final class PollCommands
         $res = $this->session->run('poll:ack', '<poll op="ack" msgID="' . Xml::esc($id) . '"/>');
         return new PollAckResult($res->result(), $res->queueCount ?? 0, $res->queueId);
     }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return ['session' => $this->session];
+    }
 }

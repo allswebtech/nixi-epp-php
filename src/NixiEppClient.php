@@ -10,6 +10,7 @@ use AllsWeb\NixiEpp\Command\HostCommands;
 use AllsWeb\NixiEpp\Command\PollCommands;
 use AllsWeb\NixiEpp\Internal\Credentials;
 use AllsWeb\NixiEpp\Internal\Options;
+use AllsWeb\NixiEpp\Internal\Secret;
 use AllsWeb\NixiEpp\Internal\Session;
 use AllsWeb\NixiEpp\Result\HealthReport;
 use AllsWeb\NixiEpp\Result\Result;
@@ -106,12 +107,12 @@ final class NixiEppClient
         if ($len < 6 || preg_match('/[\x00-\x1F\x7F]/', $newPassword) || $newPassword !== trim($newPassword) || str_contains($newPassword, '  ')) {
             throw NixiEppException::validation('the new password must be 6 to 16 characters, without control characters, spaces at either end or two spaces in a row');
         }
-        if ($newPassword === $this->session->password()) {
+        if ($this->session->isPassword($newPassword)) {
             throw NixiEppException::validation('the new password must differ from the current one');
         }
         $this->session->close();
         try {
-            $this->session->connect($newPassword);
+            $this->session->connect(Secret::of($newPassword));
         } catch (NixiEppException $e) {
             if (in_array($e->kind, [NixiEppException::TIMEOUT, NixiEppException::TRANSPORT, NixiEppException::PROTOCOL], true)) {
                 throw new NixiEppException($e->kind, $e->getMessage() . ' The registry may or may not have changed the password: if the current password is refused at the next connect(), the new one is in force.', $e->retryable, $e->eppCode, $e->clTRID, $e->svTRID, $e->reasons, $e);

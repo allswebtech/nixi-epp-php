@@ -50,7 +50,7 @@ final class ContactCommands
     }
 
     /** @param array{authInfo?: string} $options authInfo: to see a contact another registrar sponsors */
-    public function info(string $id, array $options = []): ContactInfo
+    public function info(string $id, #[\SensitiveParameter] array $options = []): ContactInfo
     {
         $id = Validate::contactId($id);
         Validate::keys($options, ['authInfo'], 'options');
@@ -144,7 +144,7 @@ final class ContactCommands
      *        voice and fax in the form +CC.NUMBER; cc is a two-letter country code; id is generated from the
      *        client's contactIdPrefix and authInfo is generated, when not given
      */
-    public function create(array $contact): ContactCreateResult
+    public function create(#[\SensitiveParameter] array $contact): ContactCreateResult
     {
         Validate::keys($contact, ['id', ...self::FIELDS], 'contact');
         $id = isset($contact['id']) ? Validate::contactId($contact['id']) : NixiEppClient::generateContactId($this->session->contactIdPrefix());
@@ -170,7 +170,7 @@ final class ContactCommands
      *        chg takes name, org, street, city, sp, pc, cc, voice, fax, email, authInfo: only the fields given change,
      *        fax '' clears the fax, and an address change needs street, city and cc together
      */
-    public function update(string $id, array $changes): ContactActionResult
+    public function update(string $id, #[\SensitiveParameter] array $changes): ContactActionResult
     {
         $id = Validate::contactId($id);
         Validate::keys($changes, ['add', 'rem', 'chg'], 'changes');
@@ -238,5 +238,11 @@ final class ContactCommands
     {
         $id = Validate::contactId($id);
         return new ContactActionResult($this->session->run('contact:delete', '<delete>' . self::open('delete') . Xml::el('contact:id', $id) . '</contact:delete></delete>')->result(), $id);
+    }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return ['session' => $this->session];
     }
 }

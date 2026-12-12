@@ -7,12 +7,13 @@ use AllsWeb\NixiEpp\NixiEppException;
 use AllsWeb\NixiEpp\Tests\Support\Registry;
 
 /** A fresh registry and a connected client with one contact, for a self-contained flow. @return array{Registry, NixiEppClient, string} */
-function flow(): array
+/** @param array<string, mixed> $over client options, e.g. allowDocumentationAddresses for glue */
+function flow(array $over = []): array
 {
     static $alive = [];
     $reg = new Registry();
     $alive[] = $reg; // the fake registry stops when its object goes away
-    $c = $reg->client();
+    $c = $reg->client($over);
     $c->connect();
     // The registry answers with the id in lower case (OT&E): use its form.
     $id = $c->contact->create(['id' => NixiEppClient::generateContactId('T'), 'name' => 'Asha Rao', 'street' => ['12 MG Road'], 'city' => 'Pune', 'cc' => 'IN', 'voice' => '+91.2012345678', 'email' => 'asha@example.in'])->id;
@@ -215,21 +216,21 @@ test('commands: contacts: check, info, update, delete in use', function () {
 });
 
 test('commands: hosts: create with glue, info, update, rename, delete', function () {
-    [, $c, $id] = flow();
+    [, $c, $id] = flow(['allowDocumentationAddresses' => true]);
     $c->domain->create(['name' => 'glue-example.in', 'registrant' => $id, 'contacts' => []]);
     throwsKind(fn () => $c->host->create('ns1.glue-example.in'), NixiEppException::VALIDATION, 'glue');
-    $created = $c->host->create('ns1.glue-example.in', ['1.2.3.1', '2A00:B:C:D:0:0::1']);
+    $created = $c->host->create('ns1.glue-example.in', ['203.0.113.1', '2001:DB8:0:0::1']);
     eq('ns1.glue-example.in', $created->name);
     eq(substr((string) $created->crDate, 0, 10), $created->date->crDate);
     $h = $c->host->info('ns1.glue-example.in');
-    eq(['1.2.3.1', '2a00:b:c:d::1'], $h->addrs);
-    $c->host->update('ns1.glue-example.in', ['add' => ['addrs' => ['1.2.3.2']], 'rem' => ['addrs' => ['1.2.3.1']], 'chg' => ['name' => 'ns2.glue-example.in']]);
-    eq(['2a00:b:c:d::1', '1.2.3.2'], $c->host->info('ns2.glue-example.in')->addrs);
+    eq(['203.0.113.1', '2001:db8::1'], $h->addrs);
+    $c->host->update('ns1.glue-example.in', ['add' => ['addrs' => ['203.0.113.2']], 'rem' => ['addrs' => ['203.0.113.1']], 'chg' => ['name' => 'ns2.glue-example.in']]);
+    eq(['2001:db8::1', '203.0.113.2'], $c->host->info('ns2.glue-example.in')->addrs);
     eq(['ns2.glue-example.in'], $c->domain->info('glue-example.in')->hosts);
-    $set = $c->host->setAddresses('ns2.glue-example.in', ['1.2.3.2', '1.2.3.3']);
-    eq(['1.2.3.3'], $set->added);
-    eq(['2a00:b:c:d::1'], $set->removed);
-    eq([], $c->host->setAddresses('ns2.glue-example.in', ['1.2.3.3', '1.2.3.2'])->added);
+    $set = $c->host->setAddresses('ns2.glue-example.in', ['203.0.113.2', '203.0.113.3']);
+    eq(['203.0.113.3'], $set->added);
+    eq(['2001:db8::1'], $set->removed);
+    eq([], $c->host->setAddresses('ns2.glue-example.in', ['203.0.113.3', '203.0.113.2'])->added);
     $ensure = $c->host->ensure(['ns2.glue-example.in', 'ns9.example.org']);
     eq(['ns9.example.org'], $ensure->created);
     eq(['ns2.glue-example.in'], $ensure->existing);
@@ -289,10 +290,10 @@ test('helpers: ensure() does not adopt a host of another registrar after a 2302'
 });
 
 test('helpers: setNameservers sets an exact set and creates missing hosts', function () {
-    [$reg, $c, $id] = flow();
+    [$reg, $c, $id] = flow(['allowDocumentationAddresses' => true]);
     $c->host->create('ns1.example.net');
     $c->domain->create(['name' => 'nsset-example.in', 'registrant' => $id, 'contacts' => [], 'nameservers' => ['ns1.example.net']]);
-    $r = $c->domain->setNameservers('nsset-example.in', ['NS2.example.net', ['name' => 'ns1.nsset-example.in', 'addrs' => ['1.2.3.53']]]);
+    $r = $c->domain->setNameservers('nsset-example.in', ['NS2.example.net', ['name' => 'ns1.nsset-example.in', 'addrs' => ['203.0.113.53']]]);
     eq(['ns2.example.net', 'ns1.nsset-example.in'], $r->added);
     eq(['ns1.example.net'], $r->removed);
     eq(['ns2.example.net', 'ns1.nsset-example.in'], $r->hostsCreated);

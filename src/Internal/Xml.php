@@ -87,14 +87,25 @@ final class Xml
         }
         $doc = new \DOMDocument();
         $previous = libxml_use_internal_errors(true);
+        $errors = [];
         try {
             $ok = $xml !== '' && $doc->loadXML($xml, LIBXML_NONET | LIBXML_NOCDATA | LIBXML_COMPACT);
+            // libxml recovers from some errors, an unbound namespace prefix among them, and still
+            // builds a tree: such an answer is refused too.
+            foreach (libxml_get_errors() as $err) {
+                if ($err->level >= LIBXML_ERR_ERROR) {
+                    $errors[] = trim($err->message);
+                }
+            }
         } finally {
             libxml_clear_errors();
             libxml_use_internal_errors($previous);
         }
         if (!$ok || $doc->documentElement === null) {
             throw NixiEppException::protocol('the registry answer is not well-formed XML');
+        }
+        if ($errors !== []) {
+            throw NixiEppException::protocol('the registry answer is not namespace-well-formed XML (' . Validate::clip($errors[0]) . ')');
         }
         if ($doc->doctype !== null) {
             throw NixiEppException::protocol('the registry answer carries a DOCTYPE, which is refused');

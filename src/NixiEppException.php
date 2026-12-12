@@ -48,6 +48,36 @@ final class NixiEppException extends \RuntimeException
         ?\Throwable $previous = null,
     ) {
         parent::__construct($message, $eppCode ?? 0, $previous);
+        // The arguments of every call on the stack are dropped from this exception's trace and
+        // from the traces of the exceptions it wraps: they can hold a password, a passphrase, a
+        // key or an auth code, and #[\SensitiveParameter] hides them only from PHP 8.2 on.
+        for ($t = $this; $t !== null; $t = $t->getPrevious()) {
+            self::withoutArguments($t);
+        }
+    }
+
+    /**
+     * Drops the call arguments from a throwable's stack trace.
+     *
+     * @internal
+     */
+    public static function withoutArguments(\Throwable $t): void
+    {
+        // Every Throwable is an Exception or an Error; each keeps its trace in a private "trace".
+        $class = $t instanceof \Exception ? \Exception::class : \Error::class;
+        $property = new \ReflectionProperty($class, 'trace');
+        $trace = $property->getValue($t);
+        if (!is_array($trace)) {
+            return;
+        }
+        $clean = [];
+        foreach ($trace as $frame) {
+            if (is_array($frame)) {
+                unset($frame['args']);
+            }
+            $clean[] = $frame;
+        }
+        $property->setValue($t, $clean);
     }
 
     /** RFC 5730 §3: only 2400 (command failed) and 2500–2502 (session ended by the server) can pass on a retry. */

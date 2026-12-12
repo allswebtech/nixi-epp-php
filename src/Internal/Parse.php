@@ -105,7 +105,7 @@ final class Parse
             $out[strtolower($name)] = new FeeInfo(
                 Xml::text($cd, Xml::NS_FEE, 'currency') ?? '',
                 Xml::text($cd, Xml::NS_FEE, 'command') ?? '',
-                $period !== null && ctype_digit($period) ? (int) $period : null,
+                $period !== null && preg_match('/^[0-9]+$/', $period) === 1 ? (int) $period : null,
                 $fees,
                 self::sum(array_map(static fn (FeeItem $f): string => $f->amount, $fees)),
                 Xml::text($cd, Xml::NS_FEE, 'class'),

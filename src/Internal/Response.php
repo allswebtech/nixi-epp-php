@@ -85,7 +85,7 @@ final class Response
             Xml::text($tr, Xml::NS_EPP, 'svTRID'),
             Xml::child($res, Xml::NS_EPP, 'resData'),
             Xml::child($res, Xml::NS_EPP, 'extension'),
-            $count !== null && ctype_digit($count) ? (int) $count : null,
+            $count !== null && preg_match('/^[0-9]+$/', $count) === 1 ? (int) $count : null,
             Xml::attr($q, 'id'),
             Dates::iso(Xml::text($q, Xml::NS_EPP, 'qDate')),
             Xml::text($q, Xml::NS_EPP, 'msg'),

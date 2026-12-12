@@ -123,7 +123,7 @@ final class DomainCommands
      *        authInfo: the auth code, to see a domain another registrar sponsors;
      *        hosts: all (default), del, sub or none
      */
-    public function info(string $name, array $options = []): DomainInfo
+    public function info(string $name, #[\SensitiveParameter] array $options = []): DomainInfo
     {
         $name = Validate::domainName($name);
         Validate::keys($options, ['authInfo', 'hosts'], 'options');
@@ -301,7 +301,7 @@ final class DomainCommands
      *        years defaults to 1; authInfo is generated when not given and returned in the result: store it;
      *        idnTable: for an internationalised name, the registry's IDN table (idn-1.0), sent with its Unicode form
      */
-    public function create(array $input): DomainCreateResult
+    public function create(#[\SensitiveParameter] array $input): DomainCreateResult
     {
         Validate::keys($input, ['name', 'years', 'registrant', 'contacts', 'nameservers', 'authInfo', 'dsData', 'fee', 'idnTable'], 'input');
         $name = Validate::domainName($input['name'] ?? null, 'name');
@@ -396,7 +396,7 @@ final class DomainCommands
      *        statuses (client* only), dsData (list; rem also takes 'all');
      *        chg: registrant (contact id), authInfo (new auth code)
      */
-    public function update(string $name, array $changes): DomainActionResult
+    public function update(string $name, #[\SensitiveParameter] array $changes): DomainActionResult
     {
         $name = Validate::domainName($name);
         Validate::keys($changes, ['add', 'rem', 'chg'], 'changes');
@@ -479,7 +479,7 @@ final class DomainCommands
      * @param array{authInfo: string, years?: int, fee?: array{amount: string, currency?: string}} $options
      *        authInfo: the domain's auth code from its owner; years: added on transfer, when the registry allows it
      */
-    public function transferRequest(string $name, array $options): TransferResult
+    public function transferRequest(string $name, #[\SensitiveParameter] array $options): TransferResult
     {
         $name = Validate::domainName($name);
         Validate::keys($options, ['authInfo', 'years', 'fee'], 'options');
@@ -494,7 +494,7 @@ final class DomainCommands
      *
      * @param array{authInfo?: string} $options authInfo: needed when you are not a party to the transfer
      */
-    public function transferQuery(string $name, array $options = []): TransferResult
+    public function transferQuery(string $name, #[\SensitiveParameter] array $options = []): TransferResult
     {
         $name = Validate::domainName($name);
         Validate::keys($options, ['authInfo'], 'options');
@@ -592,7 +592,7 @@ final class DomainCommands
             if (is_array($ns)) {
                 Validate::keys($ns, ['name', 'addrs'], "nameservers[$i]");
                 $host = Validate::hostName($ns['name'] ?? null, "nameservers[$i].name");
-                $addrs[$host] = Validate::hostAddresses($ns['addrs'] ?? [], "nameservers[$i].addrs");
+                $addrs[$host] = Validate::hostAddresses($ns['addrs'] ?? [], "nameservers[$i].addrs", $this->session->documentationAddressesAllowed());
             } else {
                 $host = Validate::hostName($ns, "nameservers[$i]");
             }
@@ -756,11 +756,17 @@ final class DomainCommands
     }
 
     /** Sets a new auth code (a secure random one from generateAuthCode() when none is given) and returns it. */
-    public function resetAuthCode(string $name, ?string $authInfo = null): AuthCodeResetResult
+    public function resetAuthCode(string $name, #[\SensitiveParameter] ?string $authInfo = null): AuthCodeResetResult
     {
         $name = Validate::domainName($name);
         $code = $authInfo === null ? NixiEppClient::generateAuthCode() : Validate::authCode($authInfo);
         $r = $this->update($name, ['chg' => ['authInfo' => $code]]);
         return new AuthCodeResetResult($r, $name, $code);
+    }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return ['session' => $this->session, 'hosts' => $this->hosts];
     }
 }
