@@ -40,9 +40,9 @@ test('framing: one deadline for the whole frame: a trickling answer times out', 
 test('framing: a slow answer inside the deadline is read whole, across partial reads', function () {
     $c = quickClient(3.0);
     registry()->steer([['on' => 'domain:check', 'do' => 'trickle', 'ms' => 1]]);
-    eq(true, $c->domain->check(['free-trickle.in'])->available('free-trickle.in'));
+    eq(true, $c->domain->check(['free-trickle-example.in'])->available('free-trickle-example.in'));
     registry()->steer([['on' => 'domain:check', 'do' => 'slow', 'ms' => 300]]);
-    eq(true, $c->domain->check(['free-slow.in'])->available('free-slow.in'));
+    eq(true, $c->domain->check(['free-slow-example.in'])->available('free-slow-example.in'));
     ok($c->isConnected());
     $c->close();
 });
@@ -81,7 +81,7 @@ test('framing: a command over 4 MiB is refused before sending, and the session s
     ok($session instanceof AllsWeb\NixiEpp\Internal\Session);
     throwsKind(fn () => $session->run('domain:info', '<info>' . str_repeat('x', 4194304) . '</info>'), NixiEppException::VALIDATION, 'frame limit');
     ok($c->isConnected());
-    eq(true, $c->domain->check(['after-big.in'])->available('after-big.in'));
+    eq(true, $c->domain->check(['after-big-example.in'])->available('after-big-example.in'));
     $c->close();
     eq(['domain:check', 'logout'], registry()->commands());
 });

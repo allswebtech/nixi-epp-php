@@ -53,11 +53,11 @@ final class FakeRegistry
         $me = (string) array_key_first($accounts);
         $now = time();
         $this->contacts['other_1'] = ['id' => 'other_1', 'clID' => self::OTHER, 'name' => 'Other Owner', 'cc' => 'IN', 'email' => 'other@example.in', 'voice' => '+91.1111111111', 'authInfo' => 'Other-Contact1', 'crDate' => $now];
-        $this->domains['foreign.in'] = $this->newDomain('foreign.in', self::OTHER, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'Foreign-Auth1');
-        $this->domains['incoming.in'] = $this->newDomain('incoming.in', $me, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'Incoming-Auth1');
-        $this->domains['incoming.in']['transfer'] = ['status' => 'pending', 'reID' => self::OTHER, 'reDate' => $now - 3600, 'acID' => $me, 'acDate' => $now + 86400 * 5];
-        $this->domains['incoming.in']['statuses'] = ['pendingTransfer'];
-        $this->queue($me, 'Transfer requested.', $this->trnData('incoming.in'), $now - 7200);
+        $this->domains['foreign-example.in'] = $this->newDomain('foreign-example.in', self::OTHER, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'Foreign-Auth1');
+        $this->domains['incoming-example.in'] = $this->newDomain('incoming-example.in', $me, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'Incoming-Auth1');
+        $this->domains['incoming-example.in']['transfer'] = ['status' => 'pending', 'reID' => self::OTHER, 'reDate' => $now - 3600, 'acID' => $me, 'acDate' => $now + 86400 * 5];
+        $this->domains['incoming-example.in']['statuses'] = ['pendingTransfer'];
+        $this->queue($me, 'Transfer requested.', $this->trnData('incoming-example.in'), $now - 7200);
         $this->queue($me, 'Domain auto-renewed.', '', $now - 3600);
     }
 
@@ -331,7 +331,7 @@ final class FakeRegistry
             $cd = '';
             foreach (self::texts($x, 'domain:name', $obj) as $n) {
                 $n = strtolower($n);
-                $taken = isset($this->domains[$n]) || str_starts_with($n, 'reserved.');
+                $taken = isset($this->domains[$n]) || str_starts_with($n, 'reserved-');
                 $cd .= '<domain:cd><domain:name avail="' . ($taken ? '0' : '1') . '">' . self::esc($n) . '</domain:name>'
                     . ($taken ? '<domain:reason>' . (isset($this->domains[$n]) ? 'In use' : 'Reserved') . '</domain:reason>' : '') . '</domain:cd>';
             }
@@ -394,7 +394,7 @@ final class FakeRegistry
             if (isset($this->domains[$name])) {
                 throw new EppFault(2302, 'Object exists: this domain name already exists in the registry');
             }
-            if (str_starts_with($name, 'reserved.')) {
+            if (str_starts_with($name, 'reserved-')) {
                 throw new EppFault(2308, 'registration of domain ' . $name . ' is restricted by policy "Reserved"');
             }
             // OT&E: the table "hi" is the registry's hin_deva. Under .in it is refused (2004 "idn table

@@ -51,7 +51,7 @@ $lat = [];
 $start = hrtime(true);
 for ($i = 0; $i < $commands; $i++) {
     $t = hrtime(true);
-    $client->domain->check(["bench-$i.in"]);
+    $client->domain->check(["bench-$i-example.in"]);
     $lat[] = (hrtime(true) - $t) / 1e6;
 }
 $totalMs = (hrtime(true) - $start) / 1e6;

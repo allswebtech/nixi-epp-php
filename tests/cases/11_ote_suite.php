@@ -83,8 +83,8 @@ test('ote suite: refuses the production host, a host without an "ote" label, and
 test('ote suite: every scenario passes against the fake registry, with a report and a masked transcript', function () {
     $reg = new Registry(['idle' => 1.5]);
     $out = Files::tempDir('ote-run');
-    // Public addresses that nothing connects to (a root server operator's block): the registry refuses documentation addresses.
-    $r = oteRun(oteEnv($reg, $out) + ['NIXI_OTE_ALLOW_PASSWORD_CHANGE' => '1', 'NIXI_OTE_IDLE_SECONDS' => '8', 'NIXI_OTE_GLUE_IPV4' => '198.41.0.4', 'NIXI_OTE_GLUE_IPV6' => '2001:503:ba3e::2:30']);
+    // Made-up public addresses that nothing connects to: the registry refuses documentation addresses as glue.
+    $r = oteRun(oteEnv($reg, $out) + ['NIXI_OTE_ALLOW_PASSWORD_CHANGE' => '1', 'NIXI_OTE_IDLE_SECONDS' => '8', 'NIXI_OTE_GLUE_IPV4' => '1.2.3.4', 'NIXI_OTE_GLUE_IPV6' => '2a00:b:c:d::2:30']);
     eq(0, $r['exit'], "exit code; output:\n" . $r['out'] . $r['err']);
     $report = json_decode((string) file_get_contents("$out/report.json"), true);
     ok(is_array($report), 'report.json is JSON');
