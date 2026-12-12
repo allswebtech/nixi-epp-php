@@ -207,6 +207,45 @@ final class Transport
         }
     }
 
+    /**
+     * True when the registry has closed the connection, or sent something no command asked for:
+     * either way nothing more may be sent on it. Waits for nothing.
+     */
+    public function peerClosed(): bool
+    {
+        if (!is_resource($this->socket)) {
+            return true;
+        }
+        $warning = '';
+        $socket = $this->socket;
+        $ready = self::quiet(static function () use ($socket): int|false {
+            $r = [$socket];
+            $w = null;
+            $e = null;
+            return stream_select($r, $w, $e, 0, 0);
+        }, $warning);
+        if ($ready === false) {
+            return true;
+        }
+        if ($ready === 0) {
+            return false;
+        }
+        // Readable while no command waits: a close, a TLS record without data (a session
+        // ticket), or data nobody asked for (the session is then out of step).
+        stream_set_blocking($socket, false);
+        try {
+            $chunk = self::quiet(static fn () => fread($socket, 1), $warning);
+            if (is_string($chunk) && $chunk !== '') {
+                return true;
+            }
+            return $warning !== '' || feof($socket);
+        } finally {
+            if (is_resource($socket)) {
+                stream_set_blocking($socket, true);
+            }
+        }
+    }
+
     public function close(): void
     {
         if (is_resource($this->socket)) {

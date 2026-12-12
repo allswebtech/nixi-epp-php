@@ -298,3 +298,21 @@ test('session: a logger that throws does not break the session', function () {
     eq(true, $c->domain->check(['a-i.in'])->available('a-i.in'));
     $c->close();
 });
+
+test('session: a session the registry closed while idle shows as closed, and nothing is sent on it', function () {
+    $reg = new Registry(['idle' => 0.4]);
+    $c = $reg->client();
+    $c->connect();
+    ok($c->isConnected());
+    $deadline = microtime(true) + 5;
+    while ($c->isConnected() && microtime(true) < $deadline) {
+        usleep(50000);
+    }
+    eq(false, $c->isConnected(), 'the closed connection is noticed without sending anything');
+    $reg->clearLog();
+    throwsKind(fn () => $c->domain->check(['idle-gone.in']), NixiEppException::PROTOCOL, 'not sent: the session ended');
+    eq([], $reg->commands(), 'nothing was sent on the dead connection');
+    $c->connect();
+    eq(true, $c->domain->check(['idle-back.in'])->available('idle-back.in'));
+    $c->close();
+});

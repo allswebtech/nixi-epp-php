@@ -65,7 +65,7 @@ final class Session
     /** Logged in, in step, connection open. */
     public function isOpen(): bool
     {
-        return $this->transport !== null && $this->loggedIn && $this->inStep;
+        return $this->transport !== null && $this->loggedIn && $this->inStep && !$this->transport->peerClosed();
     }
 
     public function password(): string
@@ -249,6 +249,7 @@ final class Session
         if ($this->busy) {
             throw NixiEppException::config("$command not sent: the client is busy with another command (a logger or signal handler must not send commands on the same client)");
         }
+        $this->refuseIfClosed($command);
         $this->busy = true;
         try {
             return $this->send($this->transport, $command, $inner, $extension, $secrets);
@@ -348,6 +349,7 @@ final class Session
         if ($this->busy) {
             throw NixiEppException::config('hello not sent: the client is busy with another command (a logger or signal handler must not send commands on the same client)');
         }
+        $this->refuseIfClosed('hello');
         $start = hrtime(true);
         $raw = null;
         $this->busy = true;
@@ -388,6 +390,15 @@ final class Session
         }
         $this->drop();
         $this->log(['type' => 'close', 'message' => $loggedOut ? 'logged out and closed' : 'closed without logout']);
+    }
+
+    /** Nothing is sent on a connection the registry has closed (for example after 30 idle seconds). */
+    private function refuseIfClosed(string $command): void
+    {
+        if ($this->transport !== null && $this->transport->peerClosed()) {
+            $this->inStep = false;
+            throw NixiEppException::protocol("$command not sent: the session ended (the registry closed the connection; it ends a session after 30 seconds without a command, and hello() keeps one open). Call connect() again.");
+        }
     }
 
     /** Closes the connection without sending anything. */
