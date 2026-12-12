@@ -7,11 +7,15 @@ namespace AllsWeb\NixiEpp\Tests\Support;
 /**
  * The state and the answers of the fake .IN registry. Only ever listens on 127.0.0.1.
  *
- * It follows the answers measured on the .IN Registry's OT&E (12 Dec 2026): a renew with a stale
- * curExpDate is 2004 without a reason; a new domain without name servers is ok + inactive in the
- * add grace period; a delete in add grace purges at once (1000), in renew grace it is 1001; dates
- * carry milliseconds; the right auth code shows a domain, auth code included, to a non-sponsor.
- * Several registrar accounts and several sessions at once are supported.
+ * It follows the answers measured on the .IN Registry's OT&E (12 Dec 2026): errors carry the
+ * standard <msg> and the detail in <extValue><reason>; a renew with a stale curExpDate is 2004
+ * ("cannot renew ... incorrect expiry date"); a renew ends the add grace period; a new domain
+ * without name servers is ok + inactive; a delete in add grace purges at once (1000), any other
+ * delete is 1001 with pendingDelete and server holds; a documentation address is refused (2306) and
+ * a host inside .in without one too (2308 "requires glue"); contact ids are kept in lower case;
+ * fees are in INR with the class "standard"; both registrars get a message when a transfer ends;
+ * dates carry milliseconds; the right auth code shows a domain, auth code included, to a
+ * non-sponsor. Several registrar accounts and several sessions at once are supported.
  */
 final class FakeRegistry
 {
@@ -47,9 +51,9 @@ final class FakeRegistry
     {
         $me = (string) array_key_first($accounts);
         $now = time();
-        $this->contacts['OTHER_1'] = ['id' => 'OTHER_1', 'clID' => self::OTHER, 'name' => 'Other Owner', 'cc' => 'IN', 'email' => 'other@example.in', 'voice' => '+91.1111111111', 'authInfo' => 'Other-Contact1', 'crDate' => $now];
-        $this->domains['foreign.in'] = $this->newDomain('foreign.in', self::OTHER, 'OTHER_1', $now - 86400 * 400, $now + 86400 * 330, 'Foreign-Auth1');
-        $this->domains['incoming.in'] = $this->newDomain('incoming.in', $me, 'OTHER_1', $now - 86400 * 400, $now + 86400 * 330, 'Incoming-Auth1');
+        $this->contacts['other_1'] = ['id' => 'other_1', 'clID' => self::OTHER, 'name' => 'Other Owner', 'cc' => 'IN', 'email' => 'other@example.in', 'voice' => '+91.1111111111', 'authInfo' => 'Other-Contact1', 'crDate' => $now];
+        $this->domains['foreign.in'] = $this->newDomain('foreign.in', self::OTHER, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'Foreign-Auth1');
+        $this->domains['incoming.in'] = $this->newDomain('incoming.in', $me, 'other_1', $now - 86400 * 400, $now + 86400 * 330, 'Incoming-Auth1');
         $this->domains['incoming.in']['transfer'] = ['status' => 'pending', 'reID' => self::OTHER, 'reDate' => $now - 3600, 'acID' => $me, 'acDate' => $now + 86400 * 5];
         $this->domains['incoming.in']['statuses'] = ['pendingTransfer'];
         $this->queue($me, 'Transfer requested.', $this->trnData('incoming.in'), $now - 7200);
@@ -64,7 +68,7 @@ final class FakeRegistry
     /** @return array<string, mixed> */
     private function newDomain(string $name, string $clid, string $registrant, int $cr, int $ex, string $auth): array
     {
-        return ['name' => $name, 'roid' => 'D' . (++$this->roid) . '-IN', 'clID' => $clid, 'registrant' => $registrant, 'contacts' => [],
+        return ['name' => $name, 'roid' => 'DO_' . md5((string) ++$this->roid) . '-NIXI', 'clID' => $clid, 'registrant' => $registrant, 'contacts' => [],
             'ns' => [], 'statuses' => ['ok'], 'crDate' => $cr, 'exDate' => $ex, 'authInfo' => $auth, 'ds' => [], 'rgp' => [], 'transfer' => null];
     }
 
@@ -126,7 +130,7 @@ final class FakeRegistry
     public function handle(\DOMDocument $doc, array &$session, ?string $clTRID): array
     {
         $x = new \DOMXPath($doc);
-        foreach (['e' => self::NS_EPP, 'domain' => self::NS_DOMAIN, 'contact' => self::NS_CONTACT, 'host' => self::NS_HOST, 'secDNS' => self::NS_SECDNS, 'rgp' => self::NS_RGP, 'fee' => self::NS_FEE] as $p => $u) {
+        foreach (['e' => self::NS_EPP, 'domain' => self::NS_DOMAIN, 'contact' => self::NS_CONTACT, 'host' => self::NS_HOST, 'secDNS' => self::NS_SECDNS, 'rgp' => self::NS_RGP, 'fee' => self::NS_FEE, 'idn' => self::NS_IDN] as $p => $u) {
             $x->registerNamespace($p, $u);
         }
         if ($x->query('/e:epp/e:hello')->length > 0) {
@@ -164,7 +168,10 @@ final class FakeRegistry
                 default => self::response(2307, $clTRID),
             };
         } catch (EppFault $f) {
-            $xml = self::response($f->eppCode, $clTRID, '', '', $f->extra, $f->getMessage() !== '' ? $f->getMessage() : null);
+            // As the registry does: the standard text in <msg>, the detail in <extValue><reason>.
+            $extra = $f->extra !== '' ? $f->extra
+                : ($f->getMessage() !== '' ? '<extValue><value><undef/></value><reason>' . self::esc($f->getMessage()) . '</reason></extValue>' : '');
+            $xml = self::response($f->eppCode, $clTRID, '', '', $extra);
         }
         return ['xml' => $xml, 'close' => false];
     }
@@ -251,7 +258,7 @@ final class FakeRegistry
     private function domainOf(string $name): array
     {
         if (!isset($this->domains[$name])) {
-            throw new EppFault(2303, 'Object does not exist: domain object not found using ' . $name);
+            throw new EppFault(2303, '#20008 - domain object not found using search term');
         }
         return $this->domains[$name];
     }
@@ -260,10 +267,13 @@ final class FakeRegistry
     private static function nsStatus(array $d): array
     {
         $st = array_values(array_diff($d['statuses'], ['inactive']));
-        if ($d['ns'] === [] && !in_array('pendingDelete', $st, true)) {
-            $st[] = 'inactive';
+        if ($st === []) {
+            $st = ['ok'];
         }
-        return $st === [] ? ['ok'] : $st;
+        if ($d['ns'] === []) {
+            $st[] = 'inactive'; // also beside pendingDelete (OT&E)
+        }
+        return $st;
     }
 
     private function feeChk(\DOMXPath $x, \DOMElement $cmd): string
@@ -277,12 +287,13 @@ final class FakeRegistry
             $name = self::text($x, 'fee:name', $d);
             $command = self::text($x, 'fee:command', $d);
             $period = self::text($x, 'fee:period', $d);
+            // OT&E: 500 INR for create, renew and transfer, 1500 INR for a restore, class "standard".
             $fees = str_starts_with($name, 'premium')
                 ? '<fee:fee description="Registration fee" refundable="1" grace-period="P5D">100.00</fee:fee><fee:fee description="Premium fee" refundable="0">50.50</fee:fee>'
-                : '<fee:fee description="Domain ' . self::esc($command) . ' (per year)" refundable="1" grace-period="P5D">' . ($command === 'restore' ? '30.00' : '9.99') . '</fee:fee>';
-            $out .= '<fee:cd><fee:name>' . self::esc($name) . '</fee:name><fee:currency>USD</fee:currency><fee:command>' . self::esc($command) . '</fee:command>'
+                : '<fee:fee description="Domain ' . self::esc($command) . ' (per year)" refundable="1" grace-period="P5D">' . ($command === 'restore' ? '1500.00' : '500.00') . '</fee:fee>';
+            $out .= '<fee:cd><fee:name>' . self::esc($name) . '</fee:name><fee:currency>INR</fee:currency><fee:command>' . self::esc($command) . '</fee:command>'
                 . ($period !== '' ? '<fee:period unit="y">' . self::esc($period) . '</fee:period>' : '') . $fees
-                . (str_starts_with($name, 'premium') ? '<fee:class>premium</fee:class>' : '') . '</fee:cd>';
+                . '<fee:class>' . (str_starts_with($name, 'premium') ? 'premium' : 'standard') . '</fee:class></fee:cd>';
         }
         return $out . '</fee:chkData>';
     }
@@ -371,16 +382,22 @@ final class FakeRegistry
             if (str_starts_with($name, 'reserved.')) {
                 throw new EppFault(2308, 'registration of domain ' . $name . ' is restricted by policy "Reserved"');
             }
-            $registrant = self::text($x, 'domain:registrant', $obj);
+            // OT&E refused an IDN table under .in (2004 "idn table hin_deva invalid for this tld").
+            // Under .भारत the answer is not measured yet: the fake accepts it.
+            $table = self::text($x, '../e:extension/idn:data/idn:table', $cmd);
+            if ($table !== '' && str_ends_with($name, '.in')) {
+                throw new EppFault(2004, "idn table $table invalid for this tld");
+            }
+            $registrant = strtolower(self::text($x, 'domain:registrant', $obj));
             if (!isset($this->contacts[$registrant])) {
                 throw new EppFault(2303, 'domain registrant references a nonexistent contact id');
             }
             $contacts = [];
             foreach ($x->query('domain:contact', $obj) as $c) {
                 /** @var \DOMElement $c */
-                $id = trim($c->textContent);
+                $id = strtolower(trim($c->textContent));
                 if (!isset($this->contacts[$id])) {
-                    throw new EppFault(2303, 'contact object not found using ' . $id);
+                    throw new EppFault(2303, '#20004 - contact object not found using search term');
                 }
                 $contacts[$c->getAttribute('type')][] = $id;
             }
@@ -410,12 +427,14 @@ final class FakeRegistry
         if ($verb === 'renew') {
             $d = $this->domainOf($name);
             $this->sponsor($d);
-            if (self::text($x, 'domain:curExpDate', $obj) !== gmdate('Y-m-d', $d['exDate'])) {
-                throw new EppFault(2004);
+            $given = self::text($x, 'domain:curExpDate', $obj);
+            if ($given !== gmdate('Y-m-d', $d['exDate'])) {
+                throw new EppFault(2004, "cannot renew $name - incorrect expiry date: " . gmdate('Y-m-d H:i:s', $d['exDate']) . '.659237 vs ' . $given . ' 00:00:00');
             }
             $years = (int) (self::text($x, 'domain:period', $obj) ?: 1);
             $d['exDate'] = (int) strtotime("+$years years", $d['exDate']);
-            $d['rgp'] = array_values(array_unique([...$d['rgp'], 'renewPeriod']));
+            // A renew ends the add grace period (OT&E: rgp renewPeriod alone afterwards).
+            $d['rgp'] = ['renewPeriod'];
             $this->domains[$name] = $d;
             return self::response(1000, $clTRID, '<domain:renData xmlns:domain="' . $D . '"><domain:name>' . self::esc($name) . '</domain:name><domain:exDate>' . self::iso($d['exDate']) . '</domain:exDate></domain:renData>');
         }
@@ -434,11 +453,11 @@ final class FakeRegistry
                 unset($this->domains[$name]); // purged at once
                 return self::response(1000, $clTRID);
             }
-            $code = in_array('renewPeriod', $d['rgp'], true) ? 1001 : 1000;
-            $d['statuses'] = ['pendingDelete'];
+            // Any other delete is pending (OT&E: 1001), with the registry's holds.
+            $d['statuses'] = ['serverUpdateProhibited', 'serverTransferProhibited', 'serverHold', 'pendingDelete'];
             $d['rgp'] = ['redemptionPeriod'];
             $this->domains[$name] = $d;
-            return self::response($code, $clTRID);
+            return self::response(1001, $clTRID);
         }
         if ($verb === 'update') {
             $d = $this->domainOf($name);
@@ -450,6 +469,7 @@ final class FakeRegistry
                 }
                 if ($restore->getAttribute('op') === 'request') {
                     $d['rgp'] = ['pendingRestore'];
+                    $d['statuses'] = ['ok'];
                 } else {
                     $d['rgp'] = [];
                     $d['statuses'] = ['ok'];
@@ -472,7 +492,7 @@ final class FakeRegistry
                 foreach ($x->query("domain:$op/domain:contact", $obj) as $c) {
                     /** @var \DOMElement $c */
                     $type = $c->getAttribute('type');
-                    $id = trim($c->textContent);
+                    $id = strtolower(trim($c->textContent));
                     if ($op === 'add') {
                         if (in_array($id, $d['contacts'][$type] ?? [], true)) {
                             throw new EppFault(2302, 'domain - contact association already exists');
@@ -498,7 +518,7 @@ final class FakeRegistry
                     }
                 }
                 if ($op === 'rem') {
-                    $registrant = self::text($x, 'domain:chg/domain:registrant', $obj);
+                    $registrant = strtolower(self::text($x, 'domain:chg/domain:registrant', $obj));
                     if ($registrant !== '') {
                         $d['registrant'] = $registrant;
                     }
@@ -544,7 +564,7 @@ final class FakeRegistry
             $d['transfer'] = ['status' => 'pending', 'reID' => $this->clid, 'reDate' => $now, 'acID' => $d['clID'], 'acDate' => $now + 86400 * 5];
             $d['statuses'] = ['pendingTransfer'];
             $this->domains[$name] = $d;
-            $this->queue($d['clID'], 'Transfer requested.', $this->trnData($name));
+            $this->queue($d['clID'], "Transfer request ($name / {$d['roid']}).", $this->trnData($name));
             return self::response(1001, $clTRID, $this->trnData($name));
         }
         if ($d['transfer'] === null) {
@@ -570,24 +590,30 @@ final class FakeRegistry
             if ($op === 'approve') {
                 $d['clID'] = $d['transfer']['reID'];
                 $d['authInfo'] = 'Moved-' . bin2hex(random_bytes(4));
+                $d['rgp'] = ['transferPeriod'];
             }
         } else {
             return self::response(2005, $clTRID);
         }
         $d['statuses'] = ['ok'];
         $this->domains[$name] = $d;
-        $this->queue($d['transfer']['reID'], 'Transfer ' . $d['transfer']['status'] . '.', $this->trnData($name));
+        // Both registrars hear how it ended (OT&E: REJECTED, COMPLETED, ABORTED).
+        $word = ['clientRejected' => 'REJECTED', 'clientApproved' => 'COMPLETED', 'clientCancelled' => 'ABORTED'][$d['transfer']['status']];
+        foreach ([$d['transfer']['reID'], $d['transfer']['acID']] as $to) {
+            $this->queue($to, "Transfer of domain: $name has been $word", $this->trnData($name));
+        }
         return self::response(1000, $clTRID, $this->trnData($name));
     }
 
     private function contact(string $verb, \DOMElement $obj, \DOMXPath $x, ?string $clTRID): string
     {
         $C = self::NS_CONTACT;
-        $id = self::text($x, 'contact:id', $obj);
+        // The registry keeps contact ids in lower case and answers with that form (OT&E).
+        $id = strtolower(self::text($x, 'contact:id', $obj));
         if ($verb === 'check') {
             $cd = '';
             foreach (self::texts($x, 'contact:id', $obj) as $i) {
-                $cd .= '<contact:cd><contact:id avail="' . (isset($this->contacts[$i]) ? '0' : '1') . '">' . self::esc($i) . '</contact:id></contact:cd>';
+                $cd .= '<contact:cd><contact:id avail="' . (isset($this->contacts[strtolower($i)]) ? '0' : '1') . '">' . self::esc($i) . '</contact:id></contact:cd>';
             }
             return self::response(1000, $clTRID, '<contact:chkData xmlns:contact="' . $C . '">' . $cd . '</contact:chkData>');
         }
@@ -615,7 +641,7 @@ final class FakeRegistry
             return self::response(1000, $clTRID, '<contact:creData xmlns:contact="' . $C . '"><contact:id>' . self::esc($id) . '</contact:id><contact:crDate>' . self::iso(time()) . '</contact:crDate></contact:creData>');
         }
         if (!isset($this->contacts[$id])) {
-            throw new EppFault(2303, '#20004 - contact object not found using ' . $id);
+            throw new EppFault(2303, '#20004 - contact object not found using search term');
         }
         $c = $this->contacts[$id];
         if ($verb === 'info') {
@@ -659,7 +685,7 @@ final class FakeRegistry
         if ($verb === 'delete') {
             foreach ($this->domains as $d) {
                 if ($d['registrant'] === $id || in_array($id, array_merge([], ...array_values($d['contacts'])), true)) {
-                    throw new EppFault(2305, 'contact is still in use');
+                    throw new EppFault(2305, "object $id is still in use");
                 }
             }
             unset($this->contacts[$id]);
@@ -685,15 +711,19 @@ final class FakeRegistry
                 throw new EppFault(2302, 'non-unique host name');
             }
             $addrs = self::texts($x, 'host:addr', $obj);
-            $parent = substr($name, strpos($name, '.') + 1);
-            if (isset($this->domains[$parent]) && $addrs === []) {
-                throw new EppFault(2003, 'Required parameter missing: an in-zone host needs an address');
+            if ($addrs === [] && preg_match('/\.(in|xn--h2brj9c)$/', $name)) {
+                throw new EppFault(2308, "host $name requires glue");
+            }
+            foreach ($addrs as $a) {
+                if (str_starts_with($a, '192.0.2.')) {
+                    throw new EppFault(2306, "address $a forbidden by rule for 192.0.2.0/24, Reserved for TEST-NET-1 RFC5737");
+                }
             }
             $this->hosts[$name] = ['name' => $name, 'addrs' => $addrs, 'clID' => $this->clid, 'crDate' => time()];
             return self::response(1000, $clTRID, '<host:creData xmlns:host="' . $H . '"><host:name>' . self::esc($name) . '</host:name><host:crDate>' . self::iso(time()) . '</host:crDate></host:creData>');
         }
         if (!isset($this->hosts[$name])) {
-            throw new EppFault(2303, 'host object not found using ' . $name);
+            throw new EppFault(2303, '#20014 - host object not found using search term');
         }
         $h = $this->hosts[$name];
         if ($verb === 'info') {

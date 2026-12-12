@@ -588,7 +588,7 @@ final class DomainCommands
             if (is_array($ns)) {
                 Validate::keys($ns, ['name', 'addrs'], "nameservers[$i]");
                 $host = Validate::hostName($ns['name'] ?? null, "nameservers[$i].name");
-                $addrs[$host] = Validate::ips($ns['addrs'] ?? [], "nameservers[$i].addrs");
+                $addrs[$host] = Validate::hostAddresses($ns['addrs'] ?? [], "nameservers[$i].addrs");
             } else {
                 $host = Validate::hostName($ns, "nameservers[$i]");
             }

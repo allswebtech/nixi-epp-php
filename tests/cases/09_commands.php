@@ -14,8 +14,8 @@ function flow(): array
     $alive[] = $reg; // the fake registry stops when its object goes away
     $c = $reg->client();
     $c->connect();
-    $id = NixiEppClient::generateContactId('T');
-    $c->contact->create(['id' => $id, 'name' => 'Asha Rao', 'street' => ['12 MG Road'], 'city' => 'Pune', 'cc' => 'IN', 'voice' => '+91.2012345678', 'email' => 'asha@example.in']);
+    // The registry answers with the id in lower case (OT&E): use its form.
+    $id = $c->contact->create(['id' => NixiEppClient::generateContactId('T'), 'name' => 'Asha Rao', 'street' => ['12 MG Road'], 'city' => 'Pune', 'cc' => 'IN', 'voice' => '+91.2012345678', 'email' => 'asha@example.in'])->id;
     return [$reg, $c, $id];
 }
 
@@ -33,9 +33,10 @@ test('commands: domain check, with and without fees', function () {
     $quote = $f->item('free.in')?->fee;
     ok($quote !== null);
     eq('create', $quote->command);
-    eq('USD', $quote->currency);
+    eq('INR', $quote->currency);
     eq(1, $quote->years);
-    eq('9.99', $quote->total);
+    eq('500.00', $quote->total);
+    eq('standard', $quote->class);
     $premium = $f->item('premium-name.in')?->fee;
     eq('150.50', $premium?->total);
     eq('premium', $premium?->class);
@@ -56,7 +57,7 @@ test('commands: domain check sends five names per command and keeps the order as
     $r = $c->domain->check([...$names, 'BATCH-1.in'], ['fee' => ['command' => 'renew']]);
     eq(['domain:check', 'domain:check', 'domain:check'], $reg->commands());
     eq($names, array_map(static fn ($d) => $d->name, $r->domains));
-    eq('9.99', $r->domains[11]->fee?->total);
+    eq('500.00', $r->domains[11]->fee?->total);
     eq(1, $r->domains[0]->fee?->years);
     eq(sentClTRIDs($reg)[2], $r->clTRID, 'the result carries the last command\'s ids');
     $c->close();
@@ -65,12 +66,18 @@ test('commands: domain check sends five names per command and keeps the order as
 test('commands: an internationalised domain is created with its IDN table (idn-1.0)', function () {
     [$reg, $c, $id] = flow();
     $reg->clearLog();
-    $r = $c->domain->create(['name' => 'xn--h2brj9c.in', 'registrant' => $id, 'contacts' => [], 'idnTable' => 'hi']);
-    eq('xn--h2brj9c.in', $r->name);
-    eq('भारत.in', $r->uname);
+    // OT&E refused an IDN table under .in (2004); the name goes under .भारत.
+    $e = throwsKind(fn () => $c->domain->create(['name' => 'xn--h2brj9c.in', 'registrant' => $id, 'contacts' => [], 'idnTable' => 'hi']), NixiEppException::COMMAND, 'invalid for this tld');
+    eq(2004, $e->eppCode);
     $xml = $reg->log()[0]['xml'];
     contains('<idn:table>hi</idn:table>', $xml);
     contains('<idn:uname>भारत.in</idn:uname>', $xml, 'with or without ext-intl');
+    eq([], AllsWeb\NixiEpp\Tests\Support\Schema::errors($xml));
+    $r = $c->domain->create(['name' => 'xn--11b5bs3a9aj6g.xn--h2brj9c', 'registrant' => $id, 'contacts' => [], 'idnTable' => 'hi']);
+    eq('xn--11b5bs3a9aj6g.xn--h2brj9c', $r->name);
+    eq('परीक्षा.भारत', $r->uname);
+    $xml = $reg->log()[1]['xml'];
+    contains('<idn:uname>परीक्षा.भारत</idn:uname>', $xml);
     eq([], AllsWeb\NixiEpp\Tests\Support\Schema::errors($xml));
     throwsKind(fn () => $c->domain->create(['name' => 'plain.in', 'registrant' => $id, 'contacts' => [], 'idnTable' => 'hi']), NixiEppException::VALIDATION, 'only for an internationalised name');
     $c->close();
@@ -100,10 +107,11 @@ test('commands: domain create, info, renew with curExpDate, dates in UTC', funct
     eq(false, $c->domain->info('foreign.in', ['hosts' => 'none'])->sponsored);
     $renewed = $c->domain->renew('life.in', (string) $i->date->exDate, 3);
     eq((int) substr((string) $i->date->exDate, 0, 4) + 3, (int) substr((string) $renewed->date->exDate, 0, 4));
-    // A retried renew with the old curExpDate is refused by the registry (OT&E: 2004, no reason): it cannot charge twice.
+    // A retried renew with the old curExpDate is refused by the registry (OT&E: 2004 "cannot renew ...
+    // incorrect expiry date"): it cannot charge twice.
     $e = throwsKind(fn () => $c->domain->renew('life.in', (string) $i->date->exDate, 3), NixiEppException::COMMAND, 'EPP 2004');
-    eq([], $e->reasons);
-    eq(['addPeriod', 'renewPeriod'], $c->domain->info('life.in')->rgpStatuses);
+    contains('incorrect expiry date', $e->reasons[0] ?? '');
+    eq(['renewPeriod'], $c->domain->info('life.in')->rgpStatuses, 'a renew ends the add grace period');
     eq(false, $e->retryable);
     $c->close();
 });
@@ -148,9 +156,10 @@ test('commands: delete, restore and the restore report', function () {
     eq(true, $c->domain->delete('aged-renewed.in')->pending);
     // Past every grace period a delete enters the redemption period, from which a restore brings it back.
     $c->domain->create(['name' => 'aged-oops.in', 'registrant' => $id, 'contacts' => []]);
-    eq('aged-oops.in', $c->domain->delete('aged-oops.in')->name);
+    $deleted = $c->domain->delete('aged-oops.in');
+    eq(['aged-oops.in', 1001], [$deleted->name, $deleted->code]);
     $i = $c->domain->info('aged-oops.in');
-    eq(['pendingDelete'], $i->statuses);
+    eq(['serverUpdateProhibited', 'serverTransferProhibited', 'serverHold', 'pendingDelete', 'inactive'], $i->statuses, 'as on OT&E');
     eq(['redemptionPeriod'], $i->rgpStatuses);
     $restored = $c->domain->restore('aged-oops.in');
     eq('aged-oops.in', $restored->name);
@@ -159,6 +168,7 @@ test('commands: delete, restore and the restore report', function () {
     eq(['pendingRestore'], $c->domain->info('aged-oops.in')->rgpStatuses);
     $c->domain->restoreReport('aged-oops.in', ['preData' => 'before', 'postData' => 'after', 'delTime' => '2026-12-10T10:00:00Z', 'resTime' => '2026-12-11T10:00:00Z', 'resReason' => 'Registrant error', 'statements' => ['The information is true.']]);
     eq([], $c->domain->info('aged-oops.in')->rgpStatuses);
+    eq(['ok', 'inactive'], $c->domain->info('aged-oops.in')->statuses);
     $c->close();
 });
 
@@ -207,19 +217,19 @@ test('commands: contacts: check, info, update, delete in use', function () {
 test('commands: hosts: create with glue, info, update, rename, delete', function () {
     [, $c, $id] = flow();
     $c->domain->create(['name' => 'glue.in', 'registrant' => $id, 'contacts' => []]);
-    throwsKind(fn () => $c->host->create('ns1.glue.in'), NixiEppException::COMMAND, 'EPP 2003');
-    $created = $c->host->create('ns1.glue.in', ['192.0.2.1', '2001:DB8:0:0::1']);
+    throwsKind(fn () => $c->host->create('ns1.glue.in'), NixiEppException::VALIDATION, 'glue');
+    $created = $c->host->create('ns1.glue.in', ['198.41.0.1', '2001:503:BA3E:0:0::1']);
     eq('ns1.glue.in', $created->name);
     eq(substr((string) $created->crDate, 0, 10), $created->date->crDate);
     $h = $c->host->info('ns1.glue.in');
-    eq(['192.0.2.1', '2001:db8::1'], $h->addrs);
-    $c->host->update('ns1.glue.in', ['add' => ['addrs' => ['192.0.2.2']], 'rem' => ['addrs' => ['192.0.2.1']], 'chg' => ['name' => 'ns2.glue.in']]);
-    eq(['2001:db8::1', '192.0.2.2'], $c->host->info('ns2.glue.in')->addrs);
+    eq(['198.41.0.1', '2001:503:ba3e::1'], $h->addrs);
+    $c->host->update('ns1.glue.in', ['add' => ['addrs' => ['198.41.0.2']], 'rem' => ['addrs' => ['198.41.0.1']], 'chg' => ['name' => 'ns2.glue.in']]);
+    eq(['2001:503:ba3e::1', '198.41.0.2'], $c->host->info('ns2.glue.in')->addrs);
     eq(['ns2.glue.in'], $c->domain->info('glue.in')->hosts);
-    $set = $c->host->setAddresses('ns2.glue.in', ['192.0.2.2', '192.0.2.3']);
-    eq(['192.0.2.3'], $set->added);
-    eq(['2001:db8::1'], $set->removed);
-    eq([], $c->host->setAddresses('ns2.glue.in', ['192.0.2.3', '192.0.2.2'])->added);
+    $set = $c->host->setAddresses('ns2.glue.in', ['198.41.0.2', '198.41.0.3']);
+    eq(['198.41.0.3'], $set->added);
+    eq(['2001:503:ba3e::1'], $set->removed);
+    eq([], $c->host->setAddresses('ns2.glue.in', ['198.41.0.3', '198.41.0.2'])->added);
     $ensure = $c->host->ensure(['ns2.glue.in', 'ns9.example.org']);
     eq(['ns9.example.org'], $ensure->created);
     eq(['ns2.glue.in'], $ensure->existing);
@@ -282,7 +292,7 @@ test('helpers: setNameservers sets an exact set and creates missing hosts', func
     [$reg, $c, $id] = flow();
     $c->host->create('ns1.example.net');
     $c->domain->create(['name' => 'nsset.in', 'registrant' => $id, 'contacts' => [], 'nameservers' => ['ns1.example.net']]);
-    $r = $c->domain->setNameservers('nsset.in', ['NS2.example.net', ['name' => 'ns1.nsset.in', 'addrs' => ['192.0.2.53']]]);
+    $r = $c->domain->setNameservers('nsset.in', ['NS2.example.net', ['name' => 'ns1.nsset.in', 'addrs' => ['198.41.0.53']]]);
     eq(['ns2.example.net', 'ns1.nsset.in'], $r->added);
     eq(['ns1.example.net'], $r->removed);
     eq(['ns2.example.net', 'ns1.nsset.in'], $r->hostsCreated);
@@ -337,7 +347,7 @@ test('helpers: getAuthCode and resetAuthCode', function () {
 test('helpers: setContacts changes the roles given, in one update', function () {
     [$reg, $c, $id] = flow();
     $other = $c->contact->create(['name' => 'Ravi Kumar', 'street' => ['5 Park St'], 'city' => 'Kolkata', 'cc' => 'IN', 'voice' => '+91.3312345678', 'email' => 'ravi@example.in'])->id;
-    ok((bool) preg_match('/^[A-Z0-9]{12}$/', $other), 'generated id without a prefix');
+    ok((bool) preg_match('/^[a-z0-9]{12}$/', $other), 'generated id without a prefix, in the lower case the registry answers');
     $c->domain->create(['name' => 'roles.in', 'registrant' => $id, 'contacts' => ['admin' => $id, 'tech' => $id, 'billing' => $id]]);
     $reg->clearLog();
     $r = $c->domain->setContacts('roles.in', ['registrant' => $other, 'tech' => $other, 'admin' => $id]);
@@ -376,7 +386,8 @@ test('commands: contact ids come from contactIdPrefix when none is given', funct
     $c = $reg->client(['contactIdPrefix' => 'acme']);
     $c->connect();
     $r = $c->contact->create(['name' => 'Asha Rao', 'street' => ['12 MG Road'], 'city' => 'Pune', 'cc' => 'IN', 'voice' => '+91.2012345678', 'email' => 'asha@example.in']);
-    ok((bool) preg_match('/^ACME_[A-Z0-9]{10}$/', $r->id), $r->id);
+    ok((bool) preg_match('/^acme_[a-z0-9]{10}$/', $r->id), $r->id . ' (the registry answers in lower case)');
+    contains('<contact:id>ACME_', $reg->log()[1]['xml'] ?? '', 'sent as generated');
     eq(false, $c->contact->check([$r->id])->available($r->id));
     $c->close();
     throwsKind(fn () => $reg->client(['contactIdPrefix' => 'too_long_x']), NixiEppException::CONFIG, 'contactIdPrefix');

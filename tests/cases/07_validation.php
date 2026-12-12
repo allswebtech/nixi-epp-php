@@ -17,7 +17,7 @@ test('validation: domain names: LDH, lower-cased, two or three labels ending in 
         throwsKind(fn () => Validate::domainName($bad), NixiEppException::VALIDATION);
     }
     throwsKind(fn () => Validate::domainName('a.b.co.in'), NixiEppException::VALIDATION, 'too many labels');
-    throwsKind(fn () => Validate::domainName('example.com'), NixiEppException::VALIDATION, 'not a .in name');
+    throwsKind(fn () => Validate::domainName('example.com'), NixiEppException::VALIDATION, 'not a .in or .भारत name');
     throwsKind(fn () => Validate::domainName('ab--cd.in'), NixiEppException::VALIDATION, 'not a valid domain name');
     $long = str_repeat(str_repeat('a', 63) . '.', 3) . str_repeat('a', 58) . '.in';
     eq(253, strlen(Validate::hostName($long)));

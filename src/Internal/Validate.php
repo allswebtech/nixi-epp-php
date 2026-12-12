@@ -100,8 +100,11 @@ final class Validate
         return Punycode::toUnicode(self::lower($ascii));
     }
 
+    /** The top-level zones the .IN Registry runs: .in and .भारत. */
+    public const TLDS = ['in', 'xn--h2brj9c'];
+
     /**
-     * A name the .IN Registry can hold: two or three labels ending in .in (example.in,
+     * A name the .IN Registry can hold: two or three labels ending in .in or .भारत (example.in,
      * example.co.in), lower case, internationalised names in their A-label form.
      */
     public static function domainName(mixed $v, string $field = 'name'): string
@@ -113,8 +116,8 @@ final class Validate
         }
         $labels = explode('.', $name);
         $count = count($labels);
-        if ($labels[$count - 1] !== 'in') {
-            throw self::fail("$field \"" . self::clip($raw) . '" is not a .in name (the .IN Registry runs .in and its zones such as .co.in)');
+        if (!in_array($labels[$count - 1], self::TLDS, true)) {
+            throw self::fail("$field \"" . self::clip($raw) . '" is not a .in or .भारत name (the .IN Registry runs .in, its zones such as .co.in, and .भारत)');
         }
         if ($count > 3) {
             throw self::fail("$field \"" . self::clip($raw) . '" has too many labels (a .IN domain is example.in or example.co.in)');
@@ -315,6 +318,86 @@ final class Validate
         $packed = @inet_pton(trim($ip));
         $out = $packed === false ? false : inet_ntop($packed);
         return $out === false ? strtolower(trim($ip)) : $out;
+    }
+
+    /** True for a host name inside a zone of the .IN Registry: such a host needs glue addresses. */
+    public static function inRegistryZone(string $hostName): bool
+    {
+        $dot = strrpos($hostName, '.');
+        return $dot !== false && in_array(substr($hostName, $dot + 1), self::TLDS, true);
+    }
+
+    /**
+     * Blocks that are never a name server's address. The registry refuses them (OT&E: 2306
+     * "forbidden by rule for 192.0.2.0/24, Reserved for TEST-NET-1 RFC5737").
+     */
+    private const NOT_PUBLIC = [
+        ['0.0.0.0/32', 'the unspecified address'], ['0.0.0.0/8', 'a "this network" address (RFC 1122)'],
+        ['10.0.0.0/8', 'a private address (RFC 1918)'], ['100.64.0.0/10', 'a shared address (carrier-grade NAT, RFC 6598)'],
+        ['127.0.0.0/8', 'a loopback address'], ['169.254.0.0/16', 'a link-local address'],
+        ['172.16.0.0/12', 'a private address (RFC 1918)'], ['192.0.0.0/24', 'an IETF protocol assignment (RFC 6890)'],
+        ['192.0.2.0/24', 'a documentation address (TEST-NET-1, RFC 5737)'], ['192.88.99.0/24', 'a 6to4 relay address (RFC 7526)'],
+        ['192.168.0.0/16', 'a private address (RFC 1918)'], ['198.18.0.0/15', 'a benchmarking address (RFC 2544)'],
+        ['198.51.100.0/24', 'a documentation address (TEST-NET-2, RFC 5737)'], ['203.0.113.0/24', 'a documentation address (TEST-NET-3, RFC 5737)'],
+        ['224.0.0.0/4', 'a multicast address'], ['255.255.255.255/32', 'the broadcast address'],
+        ['240.0.0.0/4', 'a reserved address (RFC 1112)'],
+        ['::/128', 'the unspecified address'], ['::1/128', 'the loopback address'],
+        ['::ffff:0:0/96', 'an IPv4-mapped address: give the IPv4 address itself'], ['64:ff9b::/96', 'an IPv4/IPv6 translation address (RFC 6052)'],
+        ['64:ff9b:1::/48', 'an IPv4/IPv6 translation address (RFC 8215)'], ['100::/64', 'a discard address (RFC 6666)'],
+        ['2001::/32', 'a Teredo address (RFC 4380)'], ['2001:2::/48', 'a benchmarking address (RFC 5180)'],
+        ['2001:10::/28', 'an ORCHID address (RFC 4843)'], ['2001:db8::/32', 'a documentation address (RFC 3849)'],
+        ['2002::/16', 'a 6to4 address (RFC 3056)'], ['3fff::/20', 'a documentation address (RFC 9637)'],
+        ['fc00::/7', 'a unique local address (RFC 4193)'], ['fe80::/10', 'a link-local address'],
+        ['fec0::/10', 'a site-local address (deprecated)'], ['ff00::/8', 'a multicast address'],
+    ];
+
+    /**
+     * Name server (glue) addresses: valid, and public. Use it for addresses that are added; an
+     * address being removed may be anything.
+     *
+     * @return list<string>
+     */
+    public static function hostAddresses(mixed $v, string $field): array
+    {
+        $out = self::ips($v, $field);
+        foreach ($out as $i => $ip) {
+            $why = self::notPublic($ip);
+            if ($why !== null) {
+                throw self::fail("{$field}[$i] $ip is $why: the registry refuses it as a name server address; give the server's public IP address");
+            }
+        }
+        return $out;
+    }
+
+    /** Why this canonical address cannot be a name server's, or null when it can. */
+    private static function notPublic(string $ip): ?string
+    {
+        $packed = (string) inet_pton($ip);
+        foreach (self::NOT_PUBLIC as [$cidr, $why]) {
+            [$net, $bits] = explode('/', $cidr);
+            $netPacked = (string) inet_pton($net);
+            if (strlen($netPacked) === strlen($packed) && self::prefixMatch($packed, $netPacked, (int) $bits)) {
+                return $why;
+            }
+        }
+        if (strlen($packed) === 16 && (ord($packed[0]) & 0xE0) !== 0x20) {
+            return 'not a global unicast address (2000::/3)';
+        }
+        return null;
+    }
+
+    private static function prefixMatch(string $a, string $b, int $bits): bool
+    {
+        $whole = intdiv($bits, 8);
+        if (strncmp($a, $b, $whole) !== 0) {
+            return false;
+        }
+        $rest = $bits % 8;
+        if ($rest === 0) {
+            return true;
+        }
+        $mask = (0xFF << (8 - $rest)) & 0xFF;
+        return (ord($a[$whole]) & $mask) === (ord($b[$whole]) & $mask);
     }
 
     /** @return list<string> */

@@ -90,7 +90,8 @@ final class HostCommands
     public function create(string $name, array $addrs = []): HostCreateResult
     {
         $name = Validate::hostName($name);
-        $ips = Validate::ips($addrs, 'addrs');
+        $ips = Validate::hostAddresses($addrs, 'addrs');
+        self::needGlue($name, $ips);
         $res = $this->session->run('host:create', '<create>' . self::open('create') . Xml::el('host:name', $name) . self::addrs($ips) . '</host:create></create>');
         $d = $res->data(self::NS, 'creData');
         $crDate = Dates::iso(Xml::text($d, self::NS, 'crDate'));
@@ -114,7 +115,8 @@ final class HostCommands
                 throw NixiEppException::validation("changes.$op must be an array");
             }
             Validate::keys($c, ['addrs', 'statuses'], "changes.$op");
-            $part = self::addrs(isset($c['addrs']) ? Validate::ips($c['addrs'], "changes.$op.addrs") : []);
+            // An address that is added must be public; one that is removed may be anything.
+            $part = self::addrs(isset($c['addrs']) ? ($op === 'add' ? Validate::hostAddresses($c['addrs'], "changes.$op.addrs") : Validate::ips($c['addrs'], "changes.$op.addrs")) : []);
             foreach (isset($c['statuses']) ? Validate::statuses($c['statuses'], "changes.$op.statuses", self::CLIENT_STATUSES) : [] as $s) {
                 $part .= '<host:status s="' . Xml::esc($s) . '"/>';
             }
@@ -136,6 +138,19 @@ final class HostCommands
             throw NixiEppException::validation('changes holds nothing to change');
         }
         return new HostActionResult($this->session->run('host:update', '<update>' . self::open('update') . Xml::el('host:name', $name) . $xml . '</host:update></update>')->result(), $name);
+    }
+
+    /**
+     * A host inside .in (ns1.example.in) is published through its glue, so the registry needs at
+     * least one address for it (OT&E: 2308 "host ... requires glue").
+     *
+     * @param list<string> $addrs
+     */
+    private static function needGlue(string $name, array $addrs): void
+    {
+        if ($addrs === [] && Validate::inRegistryZone($name)) {
+            throw NixiEppException::validation("$name is inside a zone of the .IN Registry, so it needs at least one IP address (glue): pass the name server's public IPv4 or IPv6 address");
+        }
     }
 
     public function delete(string $name): HostActionResult
@@ -165,6 +180,12 @@ final class HostCommands
     public function ensureWith(array $names, array $addrs): HostEnsureResult
     {
         $check = $this->check($names);
+        // Every missing host inside .in needs its glue: refuse before creating any of them.
+        foreach ($names as $name) {
+            if ($check->available($name) !== false) {
+                self::needGlue($name, $addrs[$name] ?? []);
+            }
+        }
         $last = $check;
         $created = [];
         $existing = [];
@@ -202,7 +223,8 @@ final class HostCommands
     public function setAddresses(string $name, array $addrs): SetAddressesResult
     {
         $name = Validate::hostName($name);
-        $wanted = Validate::ips($addrs, 'addrs');
+        $wanted = Validate::hostAddresses($addrs, 'addrs');
+        self::needGlue($name, $wanted);
         $info = $this->info($name);
         $added = array_values(array_diff($wanted, $info->addrs));
         $removed = array_values(array_diff($info->addrs, $wanted));
