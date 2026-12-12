@@ -1,0 +1,359 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AllsWeb\NixiEpp\Internal;
+
+use AllsWeb\NixiEpp\Greeting;
+use AllsWeb\NixiEpp\NixiEppException;
+
+/**
+ * One EPP session: connect, greeting, login, commands, logout, close.
+ *
+ * "In step" means every command so far got its own answer. A timeout, a broken frame, an
+ * answer with another clTRID, or a 2500–2502 result takes the session out of step: from then
+ * on nothing more is sent on this connection, not even <logout>, because a late answer could
+ * be read as the answer to the next command. A session in step always ends with <logout>.
+ *
+ * @internal
+ */
+final class Session
+{
+    /** Object namespaces this library uses. */
+    private const OBJECTS = [Xml::NS_DOMAIN, Xml::NS_CONTACT, Xml::NS_HOST];
+    /** Extensions this library uses; login asks only for those the greeting offers. */
+    private const EXTENSIONS = [Xml::NS_SECDNS, Xml::NS_RGP, Xml::NS_FEE];
+
+    private ?Transport $transport = null;
+    private bool $loggedIn = false;
+    private bool $inStep = false;
+    private int $seq = 0;
+    private ?Greeting $greeting = null;
+    /** @var list<string> */
+    private array $extensions = [];
+    public ?float $connectMs = null;
+    public ?float $loginMs = null;
+
+    public function __construct(private readonly Options $o)
+    {
+    }
+
+    public function clientId(): string
+    {
+        return $this->o->clientId;
+    }
+
+    public function greeting(): ?Greeting
+    {
+        return $this->greeting;
+    }
+
+    /** Logged in, in step, connection open. */
+    public function isOpen(): bool
+    {
+        return $this->transport !== null && $this->loggedIn && $this->inStep;
+    }
+
+    public function connect(): Greeting
+    {
+        if ($this->isOpen()) {
+            throw NixiEppException::config('already connected: call close() before connect()');
+        }
+        // A session out of step (or closed by the registry) is dropped without <logout>.
+        $this->drop();
+
+        $credentials = Credentials::inspect($this->o, time());
+        $report = $credentials->report;
+        foreach ($report->warnings as $w) {
+            $this->log(['event' => 'warning', 'message' => $w]);
+        }
+        if (!$report->ok()) {
+            throw NixiEppException::config('not connecting: ' . implode('; ', $report->problems));
+        }
+
+        $temp = [];
+        $file = static function (?string $path, ?string $pem) use (&$temp): ?string {
+            if ($path !== null || $pem === null) {
+                return $path;
+            }
+            // OpenSSL in PHP reads certificates and keys from files only: a PEM string goes to a
+            // private (0600) temporary file for the handshake and is deleted right after it.
+            $tmp = tempnam(sys_get_temp_dir(), 'nixiepp');
+            if ($tmp === false || !chmod($tmp, 0600) || file_put_contents($tmp, $pem) !== strlen($pem)) {
+                throw NixiEppException::config('could not write a private temporary file for the PEM string: pass a file path instead');
+            }
+            $temp[] = $tmp;
+            return $tmp;
+        };
+
+        $start = hrtime(true);
+        try {
+            $ssl = self::sslOptions(
+                $this->o,
+                (string) $file($credentials->caPath, $credentials->caPem),
+                (string) $file($credentials->certPath, $credentials->certPem),
+                (string) $file($credentials->keyPath, $credentials->keyPem),
+            );
+            $transport = Transport::open($this->o->host, $this->o->port, $ssl, $this->o->connectTimeout);
+        } finally {
+            foreach ($temp as $tmp) {
+                @unlink($tmp);
+            }
+        }
+
+        $this->transport = $transport;
+        $this->inStep = true;
+        try {
+            $greeting = Response::greeting($transport->readFrame($this->o->readTimeout));
+            $this->greeting = $greeting;
+            $this->connectMs = self::ms($start);
+            $this->log(['event' => 'connect', 'host' => $this->o->host, 'port' => $this->o->port, 'serverId' => $greeting->serverId, 'ms' => $this->connectMs]);
+            $this->login($greeting);
+        } catch (\Throwable $e) {
+            $this->drop();
+            throw $e;
+        }
+        return $greeting;
+    }
+
+    /**
+     * The TLS options: the server is always verified (CA, expiry, host name), TLS 1.2 or 1.3 only,
+     * SNI on, our client certificate presented. There is no option to turn verification off.
+     *
+     * @return array<string, mixed>
+     */
+    public static function sslOptions(Options $o, string $caFile, string $certFile, string $keyFile): array
+    {
+        $ssl = [
+            'verify_peer' => true,
+            'verify_peer_name' => true,
+            'allow_self_signed' => false,
+            'peer_name' => $o->host,
+            'SNI_enabled' => true,
+            'disable_compression' => true,
+            'crypto_method' => STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,
+            'cafile' => $caFile,
+            'local_cert' => $certFile,
+            'local_pk' => $keyFile,
+        ];
+        if ($o->passphrase !== null) {
+            $ssl['passphrase'] = $o->passphrase;
+        }
+        return $ssl;
+    }
+
+    private function login(Greeting $g): void
+    {
+        $objects = $g->objURIs === [] ? self::OBJECTS : array_values(array_intersect(self::OBJECTS, $g->objURIs));
+        $extensions = array_values(array_intersect(self::EXTENSIONS, $g->extURIs));
+        $inner = '<login>' . Xml::el('clID', $this->o->clientId) . Xml::el('pw', $this->o->password)
+            . '<options><version>1.0</version><lang>en</lang></options><svcs>'
+            . Xml::each('objURI', $objects === [] ? self::OBJECTS : $objects)
+            . ($extensions !== [] ? '<svcExtension>' . Xml::each('extURI', $extensions) . '</svcExtension>' : '')
+            . '</svcs></login>';
+        $start = hrtime(true);
+        try {
+            $this->run('login', $inner, '', [], true);
+        } catch (NixiEppException $e) {
+            if ($e->kind === NixiEppException::COMMAND && in_array($e->eppCode, [2200, 2201, 2501], true)) {
+                throw new NixiEppException(
+                    NixiEppException::AUTH,
+                    $e->getMessage() . '. Check clientId and password, and that the certificate was issued for this clientId. Do not retry in a loop: repeated failed logins can lock the account.',
+                    false,
+                    $e->eppCode,
+                    $e->clTRID,
+                    $e->svTRID,
+                    $e->reasons,
+                );
+            }
+            throw $e;
+        }
+        $this->loginMs = self::ms($start);
+        $this->loggedIn = true;
+        $this->extensions = $extensions;
+    }
+
+    public function hasExtension(string $uri): bool
+    {
+        return in_array($uri, $this->extensions, true);
+    }
+
+    /** @throws NixiEppException validation */
+    public function requireExtension(string $uri, string $what): void
+    {
+        if ($this->transport !== null && $this->loggedIn && !$this->hasExtension($uri)) {
+            throw NixiEppException::validation("$what needs the EPP extension $uri, which the registry did not offer in this session's greeting");
+        }
+    }
+
+    private function nextClTRID(): string
+    {
+        $this->seq++;
+        return $this->o->clTRIDPrefix . '-' . base_convert((string) intdiv(hrtime(true), 1000000), 10, 36)
+            . '-' . base_convert((string) $this->seq, 10, 36) . '-' . bin2hex(random_bytes(3));
+    }
+
+    private static function ms(int|float $start): float
+    {
+        return round((hrtime(true) - $start) / 1e6, 3);
+    }
+
+    /**
+     * Sends one command and reads its answer. A result of 2000 or more throws `command`.
+     *
+     * @param string $command for messages and the log, for example "domain:create"
+     * @param string $inner the XML inside <command>, built with Xml::esc()
+     * @param string $extension the XML inside <extension>, or ''
+     * @param list<string> $secrets values in this command that must never be shown (auth codes)
+     */
+    public function run(string $command, string $inner, string $extension = '', array $secrets = [], bool $beforeLogin = false): Response
+    {
+        if ($this->transport === null) {
+            throw NixiEppException::config("$command not sent: call connect() first");
+        }
+        if (!$this->inStep) {
+            throw NixiEppException::protocol("$command not sent: the session is out of step (after a timeout, a broken answer or a session-ending result); call connect() again");
+        }
+        if (!$this->loggedIn && !$beforeLogin) {
+            throw NixiEppException::config("$command not sent: the session is not logged in; call connect()");
+        }
+        $clTRID = $this->nextClTRID();
+        $xml = Xml::command($inner, $extension, $clTRID);
+        $secrets = [...$this->o->secrets(), ...$secrets];
+        $start = hrtime(true);
+        $raw = null;
+        try {
+            $this->transport->writeFrame($xml, $this->o->readTimeout);
+            $raw = $this->transport->readFrame($this->o->readTimeout);
+            $res = Response::parse($raw);
+        } catch (\Throwable $e) {
+            if (!$e instanceof NixiEppException || $e->kind !== NixiEppException::VALIDATION) {
+                // Nothing more may be sent: the answer to this command may still arrive.
+                $this->inStep = false;
+            }
+            if (!$e instanceof NixiEppException) {
+                throw $e;
+            }
+            $err = new NixiEppException($e->kind, Mask::text($command . ': ' . $e->getMessage(), $secrets), $e->retryable, $e->eppCode, $clTRID, null, [], $e);
+            $this->logError($command, $clTRID, $err, $xml, $raw, $secrets, $start);
+            throw $err;
+        }
+
+        // RFC 5730 §2.6: the answer echoes the command's clTRID. Another one belongs to another
+        // command: reading it as this command's result could turn a failed create into a success.
+        // Only an error result may lack it (a registry that could not parse the command cannot echo it).
+        if ($res->clTRID !== $clTRID && !($res->clTRID === null && $res->code >= 2000)) {
+            $this->inStep = false;
+            $got = $res->clTRID === null ? 'no clTRID' : 'clTRID "' . Validate::clip($res->clTRID) . '"';
+            $err = NixiEppException::protocol("$command: the answer carries $got instead of \"$clTRID\"; the session is out of step and was not used further", $clTRID);
+            $this->logError($command, $clTRID, $err, $xml, $raw, $secrets, $start);
+            throw $err;
+        }
+        if ($res->code >= 2500 && $res->code <= 2502) {
+            // The registry ends the session itself.
+            $this->inStep = false;
+            $this->loggedIn = false;
+        }
+        if ($this->o->logger !== null) {
+            $this->log([
+                'event' => 'command',
+                'command' => $command,
+                'clTRID' => $clTRID,
+                'svTRID' => $res->svTRID,
+                'code' => $res->code,
+                'ms' => self::ms($start),
+                'request' => Mask::text(Mask::xml($xml), $secrets),
+                'response' => Mask::text(Mask::xml($raw), $secrets),
+            ]);
+        }
+        if ($res->code >= 2000) {
+            $reasons = array_map(static fn (string $r): string => Mask::text($r, $secrets), $res->reasons);
+            $text = $command . ' failed: ' . Mask::text($res->message !== '' ? $res->message : 'error', $secrets)
+                . ($reasons !== [] ? ' (' . implode('; ', $reasons) . ')' : '') . " [EPP {$res->code}]";
+            throw new NixiEppException(NixiEppException::COMMAND, $text, NixiEppException::commandRetryable($res->code), $res->code, $clTRID, $res->svTRID, $reasons);
+        }
+        return $res;
+    }
+
+    /** @param list<string> $secrets */
+    private function logError(string $command, string $clTRID, NixiEppException $e, string $xml, ?string $raw, array $secrets, int|float $start): void
+    {
+        if ($this->o->logger === null) {
+            return;
+        }
+        $this->log([
+            'event' => 'error',
+            'command' => $command,
+            'clTRID' => $clTRID,
+            'kind' => $e->kind,
+            'message' => $e->getMessage(),
+            'ms' => self::ms($start),
+            'request' => Mask::text(Mask::xml($xml), $secrets),
+            'response' => $raw === null ? null : Mask::text(Mask::xml($raw), $secrets),
+        ]);
+    }
+
+    /** <hello>: keeps the session alive (the registry ends idle sessions after 30 seconds). */
+    public function hello(): Greeting
+    {
+        if ($this->transport === null || !$this->loggedIn) {
+            throw NixiEppException::config('hello not sent: call connect() first');
+        }
+        if (!$this->inStep) {
+            throw NixiEppException::protocol('hello not sent: the session is out of step; call connect() again');
+        }
+        $start = hrtime(true);
+        try {
+            $this->transport->writeFrame(Xml::hello(), $this->o->readTimeout);
+            $greeting = Response::greeting($this->transport->readFrame($this->o->readTimeout));
+        } catch (\Throwable $e) {
+            $this->inStep = false;
+            throw $e;
+        }
+        $this->greeting = $greeting;
+        $this->log(['event' => 'hello', 'ms' => self::ms($start)]);
+        return $greeting;
+    }
+
+    /** <logout> when in step, then close. Never throws; safe to call twice. */
+    public function close(): void
+    {
+        if ($this->transport === null) {
+            return;
+        }
+        $loggedOut = false;
+        if ($this->loggedIn && $this->inStep) {
+            try {
+                $this->run('logout', '<logout/>');
+                $loggedOut = true;
+            } catch (\Throwable) {
+                // The session ends either way.
+            }
+        }
+        $this->drop();
+        $this->log(['event' => 'close', 'loggedOut' => $loggedOut]);
+    }
+
+    /** Closes the connection without sending anything. */
+    private function drop(): void
+    {
+        $this->transport?->close();
+        $this->transport = null;
+        $this->loggedIn = false;
+        $this->inStep = false;
+        $this->extensions = [];
+    }
+
+    /** @param array<string, mixed> $event */
+    private function log(array $event): void
+    {
+        if ($this->o->logger === null) {
+            return;
+        }
+        try {
+            ($this->o->logger)($event);
+        } catch (\Throwable) {
+            // A failing logger must never break or desynchronise the session.
+        }
+    }
+}

@@ -1,0 +1,250 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AllsWeb\NixiEpp;
+
+use AllsWeb\NixiEpp\Command\ContactCommands;
+use AllsWeb\NixiEpp\Command\DomainCommands;
+use AllsWeb\NixiEpp\Command\HostCommands;
+use AllsWeb\NixiEpp\Command\PollCommands;
+use AllsWeb\NixiEpp\Internal\Credentials;
+use AllsWeb\NixiEpp\Internal\Options;
+use AllsWeb\NixiEpp\Internal\Session;
+use AllsWeb\NixiEpp\Result\Health;
+
+/**
+ * EPP client for the .IN Registry (NIXI), whose EPP platform Tucows Registry Services operates.
+ *
+ * One client is one EPP session: connect() once, send many commands, close(). Creating the
+ * client opens nothing; connect() checks the certificate and key offline first, then opens
+ * TLS (always verified, TLS 1.2 or newer, with your client certificate), reads the greeting
+ * and logs in.
+ *
+ *     $client = new NixiEppClient([
+ *         'environment' => 'ote',
+ *         'clientId' => 'example_in',
+ *         'password' => getenv('NIXI_EPP_PASSWORD'),
+ *         'certificate' => '/etc/nixi-epp/client.crt',
+ *         'privateKey' => '/etc/nixi-epp/client.key',
+ *     ]);
+ *     $client->connect();
+ *     $client->domain->check(['example.in']);
+ *     $client->close();
+ */
+final class NixiEppClient
+{
+    public const VERSION = '1.0.0';
+
+    /** The fee extension (draft-brown-epp-fees-04) the registry offers. */
+    public const EXT_FEE = 'urn:ietf:params:xml:ns:fee-0.7';
+    public const EXT_SECDNS = 'urn:ietf:params:xml:ns:secDNS-1.1';
+    public const EXT_RGP = 'urn:ietf:params:xml:ns:rgp-1.0';
+
+    /**
+     * The zones of the .IN Registry (December 2026): example.in, and example.<zone> for each
+     * second-level zone. Domain commands refuse other names before sending.
+     */
+    public const ZONES = [
+        'in', '5g.in', '6g.in', 'ai.in', 'am.in', 'bihar.in', 'biz.in', 'business.in', 'ca.in', 'cn.in', 'co.in',
+        'com.in', 'coop.in', 'cs.in', 'delhi.in', 'dr.in', 'er.in', 'firm.in', 'gen.in', 'gujarat.in', 'ind.in',
+        'info.in', 'int.in', 'internet.in', 'io.in', 'me.in', 'net.in', 'org.in', 'pg.in', 'post.in', 'pro.in',
+        'travel.in', 'tv.in', 'uk.in', 'up.in', 'us.in',
+    ];
+
+    private const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    private const LOWER = 'abcdefghijklmnopqrstuvwxyz';
+    private const DIGITS = '0123456789';
+    private const SPECIAL = '!=+-';
+
+    /** Domain commands: check, info, create, renew, update, delete, transfers, restore, and helpers. */
+    public readonly DomainCommands $domain;
+    /** Contact commands: check, info, create, update, delete. */
+    public readonly ContactCommands $contact;
+    /** Host (name server) commands: check, info, create, update, delete. */
+    public readonly HostCommands $host;
+    /** The message queue: request, ack. */
+    public readonly PollCommands $poll;
+
+    private readonly Session $session;
+
+    /**
+     * @param array{environment: 'production'|'ote', clientId: string, password: string, certificate: string,
+     *   privateKey: string, passphrase?: string, caFile?: string, host?: string, port?: int,
+     *   timeouts?: array{connect?: int|float, read?: int|float}, logger?: callable(array<string, mixed>): void,
+     *   clTRIDPrefix?: string} $options
+     *        certificate, privateKey and caFile take a PEM string or a file path; timeouts are seconds
+     *        (connect 10, read 30); host and port are for tests, and a host override needs caFile
+     * @throws NixiEppException config, when an option is missing or wrong (nothing is opened)
+     */
+    public function __construct(#[\SensitiveParameter] array $options)
+    {
+        $this->session = new Session(Options::from($options));
+        $this->host = new HostCommands($this->session);
+        $this->domain = new DomainCommands($this->session, $this->host);
+        $this->contact = new ContactCommands($this->session);
+        $this->poll = new PollCommands($this->session);
+    }
+
+    /**
+     * Checks the credentials, opens TLS, reads the greeting and logs in.
+     *
+     * @throws NixiEppException config, client_cert, server_cert, connect, timeout, transport, protocol or auth
+     */
+    public function connect(): Greeting
+    {
+        return $this->session->connect();
+    }
+
+    /** Logs out (when the session is in step) and closes. Never throws; calling it twice is fine. */
+    public function close(): void
+    {
+        $this->session->close();
+    }
+
+    /**
+     * Runs $fn inside a session: connect, $fn($client), close, even when $fn throws.
+     *
+     * @template T
+     * @param callable(self): T $fn
+     * @return T
+     */
+    public function withSession(callable $fn): mixed
+    {
+        $this->connect();
+        try {
+            $out = $fn($this);
+        } catch (\Throwable $e) {
+            $this->close();
+            throw $e;
+        }
+        $this->close();
+        return $out;
+    }
+
+    /** Sends <hello> and returns the greeting. Keeps an idle session alive (the registry ends it after 30 s). */
+    public function hello(): Greeting
+    {
+        return $this->session->hello();
+    }
+
+    /**
+     * Proves the registry answers and the login works: connects when needed, sends <hello>, and
+     * returns the greeting with the timings. A session health() opened is closed again.
+     */
+    public function health(): Health
+    {
+        $opened = false;
+        if (!$this->session->isOpen()) {
+            $this->connect();
+            $opened = true;
+        }
+        try {
+            $start = hrtime(true);
+            $greeting = $this->hello();
+            $helloMs = round((hrtime(true) - $start) / 1e6, 3);
+        } finally {
+            if ($opened) {
+                $this->close();
+            }
+        }
+        return new Health($greeting, $this->session->connectMs, $this->session->loginMs, $helloMs);
+    }
+
+    /** True while the session is logged in and in step. */
+    public function isConnected(): bool
+    {
+        return $this->session->isOpen();
+    }
+
+    /** The last greeting (from connect() or hello()), or null before the first connect(). */
+    public function greeting(): ?Greeting
+    {
+        return $this->session->greeting();
+    }
+
+    /**
+     * Checks the certificate, key and CA offline, without connecting. Takes the same options as
+     * the constructor; clientId and password are optional here.
+     *
+     * @param array<string, mixed> $options
+     * @param ?int $now Unix time to check against (default: now)
+     * @throws NixiEppException config, when an option itself is wrong
+     */
+    public static function checkCredentials(#[\SensitiveParameter] array $options, ?int $now = null): CredentialReport
+    {
+        return Credentials::inspect(Options::from($options, true), $now ?? time())->report;
+    }
+
+    /**
+     * A random auth code from a cryptographically secure source, with at least one upper-case
+     * letter, lower-case letter, digit and one of ! = + -.
+     */
+    public static function generateAuthCode(int $length = 16): string
+    {
+        if ($length < 8 || $length > 64) {
+            throw NixiEppException::validation('the auth code length must be from 8 to 64');
+        }
+        $all = self::UPPER . self::LOWER . self::DIGITS . self::SPECIAL;
+        $chars = [self::pick(self::UPPER), self::pick(self::LOWER), self::pick(self::DIGITS), self::pick(self::SPECIAL)];
+        while (count($chars) < $length) {
+            $chars[] = self::pick($all);
+        }
+        for ($i = count($chars) - 1; $i > 0; $i--) {
+            $j = random_int(0, $i);
+            [$chars[$i], $chars[$j]] = [$chars[$j], $chars[$i]];
+        }
+        return implode('', $chars);
+    }
+
+    /**
+     * A random contact id of 16 characters: the prefix in upper case, "_", then random letters and
+     * digits, for example EXAMPLE_7K2Q9ZBD. Use your registrar's own prefix so ids never collide
+     * with another registrar's.
+     *
+     * @param string $prefix 1 to 8 letters or digits
+     */
+    public static function generateContactId(string $prefix): string
+    {
+        if (!preg_match('/^[A-Za-z0-9]{1,8}$/', $prefix)) {
+            throw NixiEppException::validation('the contact id prefix must be 1 to 8 letters or digits');
+        }
+        $id = strtoupper($prefix) . '_';
+        while (strlen($id) < 16) {
+            $id .= self::pick(self::UPPER . self::DIGITS);
+        }
+        return $id;
+    }
+
+    private static function pick(string $set): string
+    {
+        return $set[random_int(0, strlen($set) - 1)];
+    }
+
+    /** Logs out and closes a session left open. */
+    public function __destruct()
+    {
+        try {
+            $this->session->close();
+        } catch (\Throwable) {
+            // Never throw from a destructor.
+        }
+    }
+
+    public function __clone()
+    {
+        throw new \LogicException('a NixiEppClient cannot be cloned: create one client per session');
+    }
+
+    /** @return array<string, mixed> */
+    public function __serialize(): array
+    {
+        throw new \LogicException('a NixiEppClient holds a connection and secrets and cannot be serialized');
+    }
+
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        return ['connected' => $this->isConnected(), 'greeting' => $this->greeting()];
+    }
+}

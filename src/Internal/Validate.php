@@ -1,0 +1,402 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AllsWeb\NixiEpp\Internal;
+
+use AllsWeb\NixiEpp\NixiEppClient;
+use AllsWeb\NixiEpp\NixiEppException;
+
+/**
+ * Checks every value before it is sent, so a mistake costs no registry round trip.
+ * Each failure is a `validation` error that names the field.
+ *
+ * @internal
+ */
+final class Validate
+{
+    private const LABEL = '(?!-)[a-z0-9-]{1,63}(?<!-)';
+    private const PHONE = '/^\+[0-9]{1,3}\.[0-9]{1,14}$/';
+
+    private static function fail(string $message): NixiEppException
+    {
+        return NixiEppException::validation($message);
+    }
+
+    /** Characters, not bytes, without needing ext-mbstring. */
+    public static function length(string $s): int
+    {
+        return (int) preg_match_all('/./us', $s);
+    }
+
+    private static function string(mixed $v, string $field): string
+    {
+        if (!is_string($v)) {
+            throw self::fail("$field must be a string");
+        }
+        if (!preg_match('//u', $v)) {
+            throw self::fail("$field is not valid UTF-8");
+        }
+        return $v;
+    }
+
+    private static function ldhName(string $name): bool
+    {
+        if (strlen($name) > 253 || !preg_match('/^' . self::LABEL . '(\.' . self::LABEL . ')+$/', $name)) {
+            return false;
+        }
+        foreach (explode('.', $name) as $label) {
+            // RFC 5891 §4.2.3.1: "--" in positions 3 and 4 is reserved for A-labels (xn--).
+            if (substr($label, 2, 2) === '--' && !str_starts_with($label, 'xn--')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** A name the .IN Registry can hold: label.in or label.<zone>.in, lower case, A-labels for IDNs. */
+    public static function domainName(mixed $v, string $field = 'name'): string
+    {
+        $raw = self::string($v, $field);
+        $name = rtrim(strtolower(trim($raw)), '.');
+        if (preg_match('/[^\x20-\x7E]/', $name)) {
+            throw self::fail("$field must be in ASCII form: convert an internationalised name to its xn-- form first (for example with idn_to_ascii())");
+        }
+        if (!self::ldhName($name)) {
+            throw self::fail("$field \"" . self::clip($raw) . '" is not a valid domain name (letters, digits and hyphens, labels of 1 to 63 characters, no hyphen at the start or end of a label)');
+        }
+        $labels = explode('.', $name);
+        $count = count($labels);
+        if ($labels[$count - 1] !== 'in') {
+            throw self::fail("$field \"" . self::clip($raw) . '" is not a .in name');
+        }
+        if ($count > 3) {
+            throw self::fail("$field \"" . self::clip($raw) . '" has too many labels: register example.in or example.co.in, not a sub-domain');
+        }
+        if ($count === 3 && !in_array($labels[1] . '.in', NixiEppClient::ZONES, true)) {
+            throw self::fail("$field \"" . self::clip($raw) . '" is not under a zone of the .IN Registry: .' . $labels[1] . '.in is not one (see NixiEppClient::ZONES)');
+        }
+        return $name;
+    }
+
+    /** @return list<string> */
+    public static function domainNames(mixed $v, string $field = 'names'): array
+    {
+        if (!is_array($v) || !array_is_list($v) || $v === []) {
+            throw self::fail("$field must be a non-empty list of domain names");
+        }
+        $out = [];
+        foreach ($v as $i => $name) {
+            $out[] = self::domainName($name, "{$field}[$i]");
+        }
+        return array_values(array_unique($out));
+    }
+
+    /** Any host name (a name server can be outside .in). */
+    public static function hostName(mixed $v, string $field = 'name'): string
+    {
+        $raw = self::string($v, $field);
+        $name = rtrim(strtolower(trim($raw)), '.');
+        if (preg_match('/[^\x20-\x7E]/', $name) || !self::ldhName($name)) {
+            throw self::fail("$field \"" . self::clip($raw) . '" is not a valid host name');
+        }
+        return $name;
+    }
+
+    /** @return list<string> */
+    public static function hostNames(mixed $v, string $field, bool $allowEmpty = false, int $max = 13): array
+    {
+        if (!is_array($v) || !array_is_list($v) || (!$allowEmpty && $v === [])) {
+            throw self::fail("$field must be a " . ($allowEmpty ? '' : 'non-empty ') . 'list of host names');
+        }
+        $out = [];
+        foreach ($v as $i => $name) {
+            $out[] = self::hostName($name, "{$field}[$i]");
+        }
+        $out = array_values(array_unique($out));
+        if (count($out) > $max) {
+            throw self::fail("$field takes at most $max names");
+        }
+        return $out;
+    }
+
+    /** RFC 5730 clIDType: 3 to 16 characters; letters, digits, "_" and "-". */
+    public static function contactId(mixed $v, string $field = 'id'): string
+    {
+        $id = self::string($v, $field);
+        if (!preg_match('/^[A-Za-z0-9_-]{3,16}$/', $id)) {
+            throw self::fail("$field must be 3 to 16 letters, digits, \"_\" or \"-\"");
+        }
+        return $id;
+    }
+
+    /** @return list<string> */
+    public static function contactIds(mixed $v, string $field = 'ids'): array
+    {
+        if (!is_array($v) || !array_is_list($v) || $v === []) {
+            throw self::fail("$field must be a non-empty list of contact ids");
+        }
+        $out = [];
+        foreach ($v as $i => $id) {
+            $out[] = self::contactId($id, "{$field}[$i]");
+        }
+        return array_values(array_unique($out));
+    }
+
+    public static function years(mixed $v, string $field = 'years'): int
+    {
+        if (!is_int($v) || $v < 1 || $v > 10) {
+            throw self::fail("$field must be a whole number from 1 to 10");
+        }
+        return $v;
+    }
+
+    /**
+     * An auth code (authInfo) to send: 6 to 64 printable ASCII characters, no spaces.
+     * The XML type allows more, but these are what every registrar system can store and type.
+     */
+    public static function authCode(mixed $v, string $field = 'authInfo'): string
+    {
+        $code = self::string($v, $field);
+        if (!preg_match('/^[\x21-\x7E]{6,64}$/', $code)) {
+            throw self::fail("$field must be 6 to 64 printable ASCII characters without spaces");
+        }
+        return $code;
+    }
+
+    /** A calendar date: YYYY-MM-DD, or an ISO 8601 date-time whose UTC date is used. */
+    public static function date(mixed $v, string $field): string
+    {
+        $s = trim(self::string($v, $field));
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $s, $m)) {
+            if (!checkdate((int) $m[2], (int) $m[3], (int) $m[1]) || (int) $m[1] < 1) {
+                throw self::fail("$field \"" . self::clip($s) . '" is not a real calendar date');
+            }
+            return $s;
+        }
+        $utc = Dates::iso($s);
+        if ($utc === null) {
+            throw self::fail("$field must be a date (YYYY-MM-DD) or an ISO 8601 date-time");
+        }
+        return substr($utc, 0, 10);
+    }
+
+    /** An ISO 8601 date-time with a time zone, returned in UTC. */
+    public static function dateTime(mixed $v, string $field): string
+    {
+        $s = trim(self::string($v, $field));
+        $utc = Dates::iso($s);
+        if ($utc === null || !preg_match('/T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i', $s)) {
+            throw self::fail("$field must be an ISO 8601 date-time with a time zone, for example 2026-12-01T10:00:00Z");
+        }
+        return $utc;
+    }
+
+    public static function phone(mixed $v, string $field): string
+    {
+        $p = trim(self::string($v, $field));
+        if (!preg_match(self::PHONE, $p)) {
+            throw self::fail("$field must be in the EPP form +CC.NUMBER, for example +91.9876543210");
+        }
+        return $p;
+    }
+
+    public static function email(mixed $v, string $field = 'email'): string
+    {
+        $e = trim(self::string($v, $field));
+        if (strlen($e) > 254 || !preg_match('/^[^\s@<>"]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/', $e)) {
+            throw self::fail("$field is not a valid email address");
+        }
+        return $e;
+    }
+
+    public static function countryCode(mixed $v, string $field = 'cc'): string
+    {
+        $cc = strtoupper(trim(self::string($v, $field)));
+        if (!preg_match('/^[A-Z]{2}$/', $cc)) {
+            throw self::fail("$field must be an ISO 3166 two-letter country code, for example IN");
+        }
+        return $cc;
+    }
+
+    /**
+     * Text for the international postal address. The registry accepts only printable ASCII
+     * there (its error #10007, EPP 2005 "string contains non-ASCII characters").
+     */
+    public static function postal(mixed $v, string $field, int $max = 255): string
+    {
+        $s = trim(self::string($v, $field));
+        if ($s === '') {
+            throw self::fail("$field is required");
+        }
+        if (preg_match('/[^\x20-\x7E]/', $s)) {
+            throw self::fail("$field must be plain ASCII (English letters, digits and punctuation): the registry refuses other characters in the international address (EPP 2005)");
+        }
+        if (strlen($s) > $max) {
+            throw self::fail("$field is longer than $max characters");
+        }
+        return $s;
+    }
+
+    /** Free text (a restore report statement, a status reason). */
+    public static function text(mixed $v, string $field, int $max = 1000): string
+    {
+        $s = trim(self::string($v, $field));
+        if ($s === '') {
+            throw self::fail("$field is required");
+        }
+        if (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $s)) {
+            throw self::fail("$field holds a control character");
+        }
+        if (self::length($s) > $max) {
+            throw self::fail("$field is longer than $max characters");
+        }
+        return $s;
+    }
+
+    public static function ip(mixed $v, string $field): string
+    {
+        $ip = strtolower(trim(self::string($v, $field)));
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            throw self::fail("$field \"" . self::clip($ip) . '" is not an IPv4 or IPv6 address');
+        }
+        return $ip;
+    }
+
+    /** @return list<string> */
+    public static function ips(mixed $v, string $field): array
+    {
+        if (!is_array($v) || !array_is_list($v)) {
+            throw self::fail("$field must be a list of IP addresses");
+        }
+        $out = [];
+        foreach ($v as $i => $ip) {
+            $out[] = self::ip($ip, "{$field}[$i]");
+        }
+        $out = array_values(array_unique($out));
+        if (count($out) > 13) {
+            throw self::fail("$field takes at most 13 addresses");
+        }
+        return $out;
+    }
+
+    /**
+     * @param list<string> $allowed
+     * @return list<string>
+     */
+    public static function statuses(mixed $v, string $field, array $allowed): array
+    {
+        if (!is_array($v) || !array_is_list($v)) {
+            throw self::fail("$field must be a list of status values");
+        }
+        $out = [];
+        foreach ($v as $s) {
+            if (!is_string($s) || !in_array($s, $allowed, true)) {
+                throw self::fail("$field: a client may set only " . implode(', ', $allowed));
+            }
+            $out[] = $s;
+        }
+        return array_values(array_unique($out));
+    }
+
+    /**
+     * @template T of string
+     * @param list<T> $allowed
+     * @return T
+     */
+    public static function oneOf(mixed $v, array $allowed, string $field): string
+    {
+        if (!is_string($v) || !in_array($v, $allowed, true)) {
+            throw self::fail("$field must be one of " . implode(', ', $allowed));
+        }
+        return $v;
+    }
+
+    /** A money amount as the fee extension writes it. */
+    public static function amount(mixed $v, string $field): string
+    {
+        $s = is_int($v) ? (string) $v : (is_string($v) ? trim($v) : '');
+        if (!preg_match('/^\d{1,12}(\.\d{1,6})?$/', $s)) {
+            throw self::fail("$field must be a non-negative decimal amount as a string, for example \"20.00\"");
+        }
+        return $s;
+    }
+
+    public static function currency(mixed $v, string $field): string
+    {
+        $c = is_string($v) ? strtoupper(trim($v)) : '';
+        if (!preg_match('/^[A-Z]{3}$/', $c)) {
+            throw self::fail("$field must be a three-letter currency code, for example USD");
+        }
+        return $c;
+    }
+
+    /**
+     * One DS record (RFC 5910 dsData).
+     *
+     * @return array{keyTag: int, alg: int, digestType: int, digest: string}
+     */
+    public static function dsData(mixed $v, string $field): array
+    {
+        if (!is_array($v)) {
+            throw self::fail("$field must be an array with keyTag, alg, digestType and digest");
+        }
+        $int = static function (string $key, int $max) use ($v, $field): int {
+            $n = $v[$key] ?? null;
+            if (!is_int($n) || $n < 0 || $n > $max) {
+                throw self::fail("$field.$key must be a whole number from 0 to $max");
+            }
+            return $n;
+        };
+        $digest = is_string($v['digest'] ?? null) ? strtoupper(preg_replace('/\s+/', '', $v['digest']) ?? '') : '';
+        if (!preg_match('/^(?:[0-9A-F]{2}){1,128}$/', $digest)) {
+            throw self::fail("$field.digest must be a hexadecimal digest");
+        }
+        return ['keyTag' => $int('keyTag', 65535), 'alg' => $int('alg', 255), 'digestType' => $int('digestType', 255), 'digest' => $digest];
+    }
+
+    /** @return list<array{keyTag: int, alg: int, digestType: int, digest: string}> */
+    public static function dsList(mixed $v, string $field): array
+    {
+        if (!is_array($v) || !array_is_list($v) || $v === []) {
+            throw self::fail("$field must be a non-empty list of DS records");
+        }
+        $out = [];
+        foreach ($v as $i => $ds) {
+            $out[] = self::dsData($ds, "{$field}[$i]");
+        }
+        return $out;
+    }
+
+    /** Message ids of the poll queue are tokens the registry chose. */
+    public static function messageId(mixed $v): string
+    {
+        $id = is_int($v) ? (string) $v : (is_string($v) ? trim($v) : '');
+        if (!preg_match('/^[\x21-\x7E]{1,64}$/', $id)) {
+            throw self::fail('the message id must be the id given by poll request()');
+        }
+        return $id;
+    }
+
+    /**
+     * Only these keys may be present.
+     *
+     * @param array<mixed> $v
+     * @param list<string> $known
+     */
+    public static function keys(array $v, array $known, string $field): void
+    {
+        foreach (array_keys($v) as $k) {
+            if (!in_array($k, $known, true)) {
+                throw self::fail("$field has an unknown key \"" . self::clip((string) $k) . '" (known: ' . implode(', ', $known) . ')');
+            }
+        }
+    }
+
+    /** A value short enough to quote in a message. */
+    public static function clip(string $s): string
+    {
+        $s = preg_replace('/[^\x20-\x7E]/', '?', $s) ?? '';
+        return strlen($s) > 80 ? substr($s, 0, 77) . '...' : $s;
+    }
+}
