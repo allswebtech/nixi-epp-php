@@ -6,7 +6,9 @@ All notable changes to `allsweb/nixi-epp` are written down here. The format foll
 
 ## [Unreleased]
 
-The first release, 1.0.0.
+## [1.0.0] - 2026-12-12
+
+The first release.
 
 ### Added
 
@@ -57,4 +59,5 @@ The first release, 1.0.0.
 - The opt-in OT&E live suite, `php tests/ote/run.php`: scenarios S01–S16 against your own OT&E accounts,
   with `report.json` and a masked transcript; it refuses production.
 
-[Unreleased]: https://github.com/allswebtech/nixi-epp-php/commits/main
+[Unreleased]: https://github.com/allswebtech/nixi-epp-php/compare/v1.0.0...main
+[1.0.0]: https://github.com/allswebtech/nixi-epp-php/releases/tag/v1.0.0
